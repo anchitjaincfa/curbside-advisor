@@ -116,16 +116,18 @@ export default function useWorkspace(mode: Mode, userId?: string) {
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, []);
   const update = useCallback((value: Update, replace: boolean) => {
-    if (mode === 'cloud' && (!loaded.current || blocked.current)) { setError(blocked.current ? 'Saving is paused. Download your pending backup, then reload the cloud version.' : 'Wait for the cloud workspace to load before editing.'); return; }
+    if (mode === 'cloud' && (!loaded.current || blocked.current)) { setError(blocked.current ? 'Saving is paused. Download your pending backup, then reload the cloud version.' : 'Wait for the cloud workspace to load before editing.'); return false; }
     try {
       const next = validateWorkspace(typeof value === 'function' ? value(stateRef.current) : value);
       publish(next);
       if (mode === 'demo') {
         try { localStorage.setItem(DEMO_KEY, JSON.stringify(next)); setError(null); } catch { setError('Browser storage is unavailable. Download a backup before leaving.'); }
       } else { dirty.current = true; replacing.current ||= replace; setPending(true); schedule(); }
+      return true;
     } catch (problem) {
       const issues = problem && typeof problem === 'object' && 'issues' in problem ? (problem as { issues: { path: unknown[]; message: string }[] }).issues : [];
       setError(issues.length ? issues.slice(0, 3).map(issue => issue.path.join('.') + ': ' + issue.message).join('; ') : 'Please check your entries. The workspace data is invalid.');
+      return false;
     }
   }, [mode, schedule]);
   const setState = useCallback((value: Update) => update(value, false), [update]);
