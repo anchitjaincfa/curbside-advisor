@@ -66,6 +66,7 @@ const mutationSchema = z.object({
 const recoverySchema = z.object({ revision: revisionSchema }).strict();
 const resetSchema = z.object({ revision: revisionSchema, confirmation: z.literal('RESET') }).strict();
 const advisorSchema = z.object({ forecastId: z.string().min(1).max(200), requestId: z.uuid() }).strict();
+const authHttpPaths = new Set(['/sign-up/email', '/sign-in/email', '/sign-out', '/get-session', '/change-password', '/update-user', '/list-sessions', '/revoke-session', '/revoke-sessions', '/revoke-other-sessions', '/ok', '/error']);
 const deletionSchema = z.object({ confirmation: z.literal('DELETE'), password: z.string().min(1).max(128) }).strict();
 
 export async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -75,7 +76,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
   try {
     if (pathname === '/api/health' && method === 'GET') {
       const enabled = accountEnabled(req);
-      const aiDraft = enabled ? await getAdvisorHealth() : { configured: false, lastSuccessAt: null, lastErrorClass: null, available: false };
+      const aiDraft = enabled ? await getAdvisorHealth() : { configured: false, lastSuccessAt: null, available: false };
       json(res, 200, { ok: true, capabilities: { database: enabled, auth: enabled, weather: enabled, sms: false, ai: aiDraft.available }, aiDraft, demoOnly: !enabled });
       return;
     }
@@ -84,7 +85,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
     if (pathname.startsWith('/api/auth/')) {
       if (Number(req.headers['content-length'] || 0) > 16384) throw new HttpError(413, 'Authentication request is too large.');
       const authPath = pathname.slice('/api/auth'.length);
-      if (['/request-password-reset', '/forget-password', '/reset-password', '/send-verification-email', '/change-email', '/delete-user', '/delete-user/callback'].includes(authPath)) {
+      if (!authHttpPaths.has(authPath)) {
         throw new HttpError(404, 'This account operation is unavailable here. Use account settings for password-confirmed deletion.');
       }
       // Bound every auth body, including chunked requests, without interpreting its JSON.
@@ -108,6 +109,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
       const body = mutationSchema.parse(await readJson(req));
       if (body.replace && body.confirmation !== 'REPLACE') throw new HttpError(400, 'Download a backup and confirm replacement first.');
       const workspace = validateWorkspace(body.workspace);
+      if ('provenance' in workspace && workspace.provenance === 'demo') throw new HttpError(400, 'Sample workspace cannot replace account records.');
       json(res, 200, await saveWorkspace(ownerId, workspace, body.revision)); return;
     }
     if (pathname === '/api/workspace/restore' && method === 'POST') {
@@ -121,6 +123,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
       json(res, 200, await saveWorkspace(ownerId, seedWorkspace(false), body.revision)); return;
     }
     if (pathname === '/api/account/export' && method === 'GET') {
+      await consumeLimit(ownerId, 'account-export', 10, 900);
       const full = new URL(req.url || '/', 'http://internal.invalid').searchParams.get('full') === 'true';
       res.setHeader('Content-Disposition', full ? 'attachment; filename="curbside-account-archive.json"' : 'attachment; filename="curbside-workspace.json"');
       json(res, 200, full ? await exportAccount(ownerId) : (await getWorkspace(ownerId)).workspace); return;
@@ -168,6 +171,10 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
     if (error && typeof error === 'object' && 'statusCode' in error) {
       const statusCode = Number((error as { statusCode: unknown }).statusCode);
       if (statusCode >= 400 && statusCode < 500) { json(res, statusCode, { error: 'Account operation failed. Check your current password and sign in again.' }); return; }
+    }
+    if (pathname === '/api/advisor') {
+      console.error('advisor_request_failed');
+      json(res, 503, { error: 'The AI draft service is temporarily unavailable. Your calculated plan has not changed; no automatic retry was made.' }); return;
     }
     console.error('api_request_failed');
     json(res, 503, { error: 'The cloud service is temporarily unavailable. Your pending changes have not been saved.' });
