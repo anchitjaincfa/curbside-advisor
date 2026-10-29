@@ -67,6 +67,7 @@ test('JSON backup export/import round-trips and malformed import leaves demo int
   expect(backup.schemaVersion).toBe(1);
   expect(backup.locations.length).toBeGreaterThan(0);
   await page.getByLabel('Import workspace JSON').setInputFiles({name:'broken.json',mimeType:'application/json',buffer:Buffer.from('{"schemaVersion":999}')});
+  await expect(page.getByRole('status')).toContainText(/import|backup|schema|invalid|check/i);
   await expect(page.getByRole('dialog',{name:'Replace workspace from backup?'})).toHaveCount(0);
   await page.getByLabel('Import workspace JSON').setInputFiles({name:'backup.json',mimeType:'application/json',buffer:Buffer.from(data)});
   await expect(page.getByRole('dialog',{name:'Replace workspace from backup?'})).toBeVisible();
@@ -79,6 +80,7 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
   test.skip(!!process.env.PLAYWRIGHT_DEMO_ONLY,'Preview intentionally has no account APIs.');
   const email='curbside-e2e-'+Date.now()+'-'+Math.random().toString(16).slice(2)+'@example.test';
   let password='Curbside-test-pass-42!';
+  let created=false, deleted=false;
   const origin=new URL(baseURL!).origin;
   async function openAuth(signup=false) {
     await page.getByRole('button',{name:'Sign in',exact:true}).click();
@@ -89,20 +91,25 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
   try {
     await page.goto('/');
     let modal=await openAuth(true);
-    await modal.getByLabel('Your name',{exact:true}).fill('Test operator');
+    await modal.getByRole('textbox',{name:'Your name',exact:true}).fill('Test operator');
     await modal.getByLabel('Email address',{exact:true}).fill(email);
     const pass=modal.getByLabel('Password',{exact:true});
     await pass.pressSequentially(password,{delay:5});
     await expect(pass).toBeFocused();
     await expect(pass).toHaveValue(password);
     await modal.getByRole('button',{name:'Create account',exact:true}).click();
+    created=true;
     await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeVisible();
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await navigate(page,'Settings');
     await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Truck name',{exact:true}).fill('Durable test truck');
+    await modal.getByRole('textbox',{name:'Truck name',exact:true}).fill('Durable test truck');
+    await modal.getByRole('textbox',{name:'Your name',exact:true}).fill('Test operator');
+    await modal.getByRole('textbox',{name:'Cuisine',exact:true}).fill('Tacos');
+    await modal.getByRole('textbox',{name:'Home city',exact:true}).fill('Oakland, CA');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await expect(page.locator('.truck-switcher')).toContainText('Durable test truck');
     // A successful commit with a lost response must reconcile without losing the edit.
@@ -115,8 +122,9 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await page.route('**/api/workspace', lostResponse);
     await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Truck name',{exact:true}).fill('Reconciled test truck');
+    await modal.getByRole('textbox',{name:'Truck name',exact:true}).fill('Reconciled test truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await expect.poll(()=>dropResponse).toBe(false);
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
@@ -130,8 +138,9 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await page.route('**/api/workspace',conflictResponse);
     await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Truck name',{exact:true}).fill('Pending conflict truck');
+    await modal.getByRole('textbox',{name:'Truck name',exact:true}).fill('Pending conflict truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await expect(page.getByText('Saving paused to protect your work',{exact:true})).toBeVisible();
     const pendingDownload=page.waitForEvent('download');
     await page.getByRole('button',{name:'Download pending backup',exact:true}).click();
@@ -151,8 +160,9 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await page.route('**/api/workspace',expiredResponse);
     await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Truck name',{exact:true}).fill('Expired-session pending truck');
+    await modal.getByRole('textbox',{name:'Truck name',exact:true}).fill('Expired-session pending truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await page.getByRole('button',{name:'Back up & sign in again',exact:true}).click();
     modal=page.getByRole('dialog');
     await modal.getByLabel('Email address',{exact:true}).fill(email);
@@ -182,11 +192,16 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await modal.getByLabel('Current password',{exact:true}).fill(password);
     await modal.getByRole('button',{name:'Back up & permanently delete',exact:true}).click();
     await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
+    deleted=true;
     const unauthorized=await context.request.get('/api/workspace');
     expect(unauthorized.status()).toBe(401);
   } finally {
     // Remove only this test-created account if an assertion interrupted its UI cleanup.
-    await context.request.post('/api/auth/sign-in/email',{headers:{Origin:origin},data:{email,password}});
-    await context.request.delete('/api/account',{headers:{Origin:origin},data:{confirmation:'DELETE',password}});
+    if(created&&!deleted) {
+      try {
+        await context.request.post('/api/auth/sign-in/email',{headers:{Origin:origin},data:{email,password},timeout:5000});
+        await context.request.delete('/api/account',{headers:{Origin:origin},data:{confirmation:'DELETE',password},timeout:5000});
+      } catch { console.warn('Disposable test fixture cleanup did not complete; preserving the original failure.'); }
+    }
   }
 });
