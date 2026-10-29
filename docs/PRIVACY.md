@@ -4,3 +4,5 @@ An account stores truck settings, venues, contacts/partnership notes, menu and s
 Weather requests contain location coordinates sent through the app to the US National Weather Service. Do not enter more third-party contact information than needed; it is included in your operational export and deleted with your account.
 There is no advertising or third-party analytics. Hosting/auth providers may maintain infrastructure logs. Application errors do not intentionally include passwords, session tokens, SQL text, or CRM contact values.
 You can download the workspace as JSON/CSV and delete the account from Settings. Email verification and forgotten-password recovery are not configured; this is disclosed before signup. Signed-in password change is available.
+
+Optional Draft with AI sends only allowlisted categorical forecast facts through Vercel to Claude, never contact details or free-text notes. Generated results are retained for idempotency and included in the full account archive; screen edits are local until copied/downloaded. Current live external prose is unverified and falls back to the standard brief. Account deletion removes associated records.

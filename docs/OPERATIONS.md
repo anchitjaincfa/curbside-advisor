@@ -5,7 +5,7 @@ All project source lives in the private GitHub repository. Do not clone, install
 Production URL: https://curbside-advisor.vercel.app
 Vercel project: curbside-advisor, prj_AEYy6jLXdBydpstu27OLR6mjgxwY.
 Dedicated Neon resource: curbside-advisor-db, Free plan, US East, separate from all other applications.
-Production-only secrets: DATABASE_URL (pooled), BETTER_AUTH_SECRET; exact APP_ORIGIN and BETTER_AUTH_URL. Preview has none, and is demo-only. Never expose DATABASE_URL via a VITE_ variable. GitHub migration receives repository secrets without writing .env files.
+Production-only secrets: DATABASE_URL (pooled), BETTER_AUTH_SECRET; exact APP_ORIGIN and BETTER_AUTH_URL. Preview has none, and is demo-only. Never expose DATABASE_URL via a VITE_ variable. GitHub migration receives production-environment secrets without writing .env files.
 Demo data is illustrative. Account data starts empty and lives in PostgreSQL. Browser demo has a separate storage namespace. No cloud-account records are written to localStorage.
 
 ## Build and release
@@ -17,7 +17,7 @@ Demo data is illustrative. Account data starts empty and lives in PostgreSQL. Br
 6. Roll back Vercel to a previously verified deployment if code breaks. Never reverse schema migrations without an explicit reviewed recovery procedure.
 
 ## Provider and scheduling status
-NWS hourly forecast is the sole active external data integration, US only. It can be unavailable or stale and must remain labeled. No customer messaging, owner SMS delivery, AI provider calls, email verification/recovery, billing, POS feed, or scheduled jobs are activated.
+NWS hourly forecast is the sole active external data integration, US only. It can be unavailable or stale and must remain labeled. No customer messaging, owner SMS delivery, email verification/recovery, billing, POS feed, or scheduled jobs are activated. Optional AI prose is configured but live verification returned standard fallback; do not claim it active. See RELEASE-EVIDENCE.md. Runtime environment pull supplies decrypted connection URLs; metadata env values may be encrypted and are not database URLs.
 Before activating messaging: configure a provider and registration, consent/opt-out handling, verified test deliveries, authenticated signed webhooks, idempotent outbox claims, and delivery reconciliation. Scheduled checks have a documented 30–60 minute timing window when using non-SLA hosted schedules.
 
 ## Data recovery
