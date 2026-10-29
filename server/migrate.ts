@@ -18,10 +18,12 @@ export async function migrate(): Promise<void> {
     await client.query('BEGIN');
     transaction = true;
     await client.query('CREATE TABLE IF NOT EXISTS curbside_migration (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())');
-    const applied = await client.query('SELECT name FROM curbside_migration WHERE name = $1', ['001_workspace']);
-    if (!applied.rows.length) {
-      const sql = await readFile(new URL('../migrations/001_workspace.sql', import.meta.url), 'utf8');
-      await client.query(sql);
+    for (const name of ['001_workspace', '002_advisor']) {
+      const applied = await client.query('SELECT name FROM curbside_migration WHERE name = $1', [name]);
+      if (!applied.rows.length) {
+        const sql = await readFile(new URL('../migrations/' + name + '.sql', import.meta.url), 'utf8');
+        await client.query(sql);
+      }
     }
     await client.query('COMMIT');
     transaction = false;

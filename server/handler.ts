@@ -5,8 +5,10 @@ import { validateWorkspace } from '../shared/schema.js';
 import { seedWorkspace } from '../shared/seed.js';
 import { accountEnabled, sameOrigin } from './config.js';
 import { getAuth } from './auth.js';
-import { getWorkspace, saveWorkspace, restoreWorkspace, consumeLimit, RevisionConflict, SnapshotConflict, NoPreviousRevision, RequestLimit, SnapshotLimit } from './repository.js';
+import { getWorkspace, saveWorkspace, restoreWorkspace, exportAccount, consumeLimit, RevisionConflict, SnapshotConflict, NoPreviousRevision, RequestLimit, SnapshotLimit } from './repository.js';
 import { getWeather, validUSCoordinates } from './weather.js';
+import { createAdvisorDraft, getAdvisorHealth, AdvisorForecastMissing } from './advisor.js';
+import { AdvisorRequestReuse } from './advisor-repository.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
 class HttpError extends Error {
@@ -63,6 +65,7 @@ const mutationSchema = z.object({
 }).strict();
 const recoverySchema = z.object({ revision: revisionSchema }).strict();
 const resetSchema = z.object({ revision: revisionSchema, confirmation: z.literal('RESET') }).strict();
+const advisorSchema = z.object({ forecastId: z.string().min(1).max(200), requestId: z.uuid() }).strict();
 const deletionSchema = z.object({ confirmation: z.literal('DELETE'), password: z.string().min(1).max(128) }).strict();
 
 export async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -72,7 +75,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
   try {
     if (pathname === '/api/health' && method === 'GET') {
       const enabled = accountEnabled(req);
-      json(res, 200, { ok: true, capabilities: { database: enabled, auth: enabled, weather: enabled, sms: false, ai: false }, demoOnly: !enabled });
+      const aiDraft = enabled ? await getAdvisorHealth() : { configured: false, lastSuccessAt: null, lastErrorClass: null, available: false };
+      json(res, 200, { ok: true, capabilities: { database: enabled, auth: enabled, weather: enabled, sms: false, ai: aiDraft.available }, aiDraft, demoOnly: !enabled });
       return;
     }
     if (!accountEnabled(req)) throw new HttpError(503, 'Cloud accounts are unavailable on this deployment. The local demo remains available.');
@@ -117,8 +121,9 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
       json(res, 200, await saveWorkspace(ownerId, seedWorkspace(false), body.revision)); return;
     }
     if (pathname === '/api/account/export' && method === 'GET') {
-      res.setHeader('Content-Disposition', 'attachment; filename="curbside-workspace.json"');
-      json(res, 200, (await getWorkspace(ownerId)).workspace); return;
+      const full = new URL(req.url || '/', 'http://internal.invalid').searchParams.get('full') === 'true';
+      res.setHeader('Content-Disposition', full ? 'attachment; filename="curbside-account-archive.json"' : 'attachment; filename="curbside-workspace.json"');
+      json(res, 200, full ? await exportAccount(ownerId) : (await getWorkspace(ownerId)).workspace); return;
     }
     if (pathname === '/api/account' && method === 'DELETE') {
       await consumeLimit(ownerId, 'account-delete', 5, 900);
@@ -129,6 +134,11 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
         asResponse: true,
       });
       await relay(res, response); return;
+    }
+    if (pathname === '/api/advisor' && method === 'POST') {
+      await consumeLimit(ownerId, 'advisor-request', 30, 900);
+      const body = advisorSchema.parse(await readJson(req));
+      json(res, 200, await createAdvisorDraft(ownerId, body.forecastId, body.requestId)); return;
     }
     if (pathname === '/api/weather' && method === 'GET') {
       await consumeLimit(ownerId, 'weather', 30, 600);
@@ -143,6 +153,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
     throw new HttpError(404, 'Endpoint not found.');
   } catch (error) {
     if (res.headersSent) { res.end(); return; }
+    if (error instanceof AdvisorForecastMissing) { json(res, 404, { error: error.message }); return; }
+    if (error instanceof AdvisorRequestReuse) { json(res, 409, { error: error.message }); return; }
     if (error instanceof RevisionConflict) {
       json(res, 409, { error: error.message, code: 'REVISION_CONFLICT', revision: error.current.revision, workspace: error.current.workspace }); return;
     }
