@@ -44,11 +44,11 @@ test('demo stays local, all screens work, accessible forms retain focus and edit
   const task=page.getByLabel('New checklist task');
   await task.fill('Check cold storage');
   await page.getByRole('button',{name:'Add task',exact:true}).click();
-  await expect(page.getByLabel('Check cold storage',exact:true)).not.toBeChecked();
-  await page.getByLabel('Check cold storage',exact:true).check();
-  await expect(page.getByLabel('Check cold storage',exact:true)).toBeChecked();
+  await expect(page.getByLabel('Check cold storage',{exact:true})).not.toBeChecked();
+  await page.getByLabel('Check cold storage',{exact:true}).check();
+  await expect(page.getByLabel('Check cold storage',{exact:true})).toBeChecked();
   await page.reload();
-  await expect(page.getByLabel('Check cold storage',exact:true)).toBeChecked();
+  await expect(page.getByLabel('Check cold storage',{exact:true})).toBeChecked();
   expect(apiCalls).toEqual([]);
   expect(errors).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth+2)).toBe(true);
@@ -89,9 +89,9 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
   try {
     await page.goto('/');
     let modal=await openAuth(true);
-    await modal.getByLabel('Your name',exact:true).fill('Test operator');
-    await modal.getByLabel('Email address',exact:true).fill(email);
-    const pass=modal.getByLabel('Password',exact:true);
+    await modal.getByLabel('Your name',{exact:true}).fill('Test operator');
+    await modal.getByLabel('Email address',{exact:true}).fill(email);
+    const pass=modal.getByLabel('Password',{exact:true});
     await pass.pressSequentially(password,{delay:5});
     await expect(pass).toBeFocused();
     await expect(pass).toHaveValue(password);
@@ -101,29 +101,67 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await navigate(page,'Settings');
     await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Truck name',exact:true).fill('Durable test truck');
+    await modal.getByLabel('Truck name',{exact:true}).fill('Durable test truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await expect(page.locator('.truck-switcher')).toContainText('Durable test truck');
+    // A successful commit with a lost response must reconcile without losing the edit.
+    let dropResponse = true;
+    const lostResponse = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'PUT' && dropResponse) {
+        dropResponse = false; await route.fetch(); await route.abort();
+      } else await route.continue();
+    };
+    await page.route('**/api/workspace', lostResponse);
+    await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Truck name',{exact:true}).fill('Reconciled test truck');
+    await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect.poll(()=>dropResponse).toBe(false);
+    await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
+    await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
+    await page.unroute('**/api/workspace',lostResponse);
+    // A true revision conflict keeps the pending document available for backup.
+    let conflictOnce=true;
+    const conflictResponse=async (route: import('@playwright/test').Route)=>{
+      if(route.request().method()==='PUT'&&conflictOnce){conflictOnce=false;await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'Concurrent revision changed.'})});}
+      else await route.continue();
+    };
+    await page.route('**/api/workspace',conflictResponse);
+    await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Truck name',{exact:true}).fill('Pending conflict truck');
+    await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(page.getByText('Saving paused to protect your work',{exact:true})).toBeVisible();
+    const pendingDownload=page.waitForEvent('download');
+    await page.getByRole('button',{name:'Download pending backup',exact:true}).click();
+    const pendingFile=await pendingDownload;
+    const pendingStream=await pendingFile.createReadStream();
+    const pendingChunks:Buffer[]=[]; if(pendingStream)for await(const chunk of pendingStream)pendingChunks.push(Buffer.from(chunk));
+    expect(JSON.parse(Buffer.concat(pendingChunks).toString('utf8')).truck.name).toBe('Pending conflict truck');
+    await page.getByRole('button',{name:'Back up & reload cloud version',exact:true}).click();
+    await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
+    await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
+    await page.unroute('**/api/workspace',conflictResponse);
     await page.getByRole('button',{name:'Sign out',exact:true}).click();
     await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
     modal=await openAuth(false);
-    await modal.getByLabel('Email address',exact:true).fill(email);
-    await modal.getByLabel('Password',exact:true).fill(password);
+    await modal.getByLabel('Email address',{exact:true}).fill(email);
+    await modal.getByLabel('Password',{exact:true}).fill(password);
     await modal.getByRole('button',{name:'Sign in',exact:true}).click();
-    await expect(page.locator('.truck-switcher')).toContainText('Durable test truck');
+    await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await navigate(page,'Settings');
     await page.getByRole('button',{name:'Change password',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Current password',exact:true).fill(password);
+    await modal.getByLabel('Current password',{exact:true}).fill(password);
     password='Curbside-test-pass-99!';
-    await modal.getByLabel('New password',exact:true).fill(password);
+    await modal.getByLabel('New password',{exact:true}).fill(password);
     await modal.getByRole('button',{name:'Change password',exact:true}).click();
     await expect(modal).toHaveCount(0);
     await page.getByRole('button',{name:'Delete account & data',exact:true}).click();
     modal=page.getByRole('dialog');
-    await modal.getByLabel('Current password',exact:true).fill(password);
+    await modal.getByLabel('Current password',{exact:true}).fill(password);
     await modal.getByRole('button',{name:'Back up & permanently delete',exact:true}).click();
     await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
     const unauthorized=await context.request.get('/api/workspace');
