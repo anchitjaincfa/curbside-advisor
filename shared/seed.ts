@@ -4,7 +4,7 @@ import { addDays, generateForecast, getLocalDate } from './engine.js';
 export function seedWorkspace(demo = false, now: Date = new Date()): Workspace {
   const date = getLocalDate('America/Los_Angeles', now);
   const state: Workspace = {
-    schemaVersion: 1,
+    schemaVersion: 1, provenance: demo ? 'demo' : 'owned',
     truck: { name: demo ? 'Sol Taco' : 'My food truck', ownerName: demo ? 'Maya' : '', cuisine: demo ? 'California tacos' : '', city: demo ? 'Oakland, CA' : '', timeZone: 'America/Los_Angeles', currency: 'USD', capacity: 180, baselineDemand: 100, serviceStart: '11:00', serviceEnd: '14:00', laborHours: 4, laborRateCents: 2200, fuelCostCents: 1800, commissaryCostCents: 2500, processingBps: 290, processingFixedCents: 30, briefTime: '07:00' },
     locations: [], menu: [], events: [], partnerships: [], logs: [], plans: [], checklist: [], campaignDraft: ''
   };

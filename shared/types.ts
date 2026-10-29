@@ -1,3 +1,4 @@
+export type Provenance = 'demo' | 'owned';
 export type Stage = 'prospect' | 'contacted' | 'confirmed' | 'inactive';
 export interface Truck {
   name: string; ownerName: string; cuisine: string; city: string; timeZone: string; currency: 'USD';
@@ -30,7 +31,7 @@ export interface WeatherSnapshot {
 }
 export interface Scenario { rainPercent?: number; demandMultiplier?: number; prepBufferPercent?: number; }
 export interface Allocation { itemId: string; name: string; quantity: number; priceCents: number; costCents: number; }
-export interface ForecastInputs { truck: Truck; location: Location; menu: MenuItem[]; events: TruckEvent[]; history: ServiceLog[]; weather?: WeatherSnapshot; scenario: Scenario; }
+export interface ForecastInputs { provenance: Provenance; truck: Truck; location: Location; menu: MenuItem[]; events: TruckEvent[]; history: ServiceLog[]; weather?: WeatherSnapshot; scenario: Scenario; }
 export interface Forecast {
   id: string; modelVersion: string; date: string; locationId: string; locationName: string; generatedAt: string; inputHash: string;
   eligible: boolean; reasons: string[]; warnings: string[]; baselineDemand: number; weatherFactor: number; eventFactor: number;
@@ -43,7 +44,7 @@ export interface Forecast {
 export interface Plan { id: string; date: string; locationId: string; forecast: Forecast; status: 'planned' | 'completed'; }
 export interface ChecklistItem { id: string; date: string; text: string; done: boolean; }
 export interface Workspace {
-  schemaVersion: 1; truck: Truck; locations: Location[]; menu: MenuItem[]; events: TruckEvent[];
+  schemaVersion: 1; provenance: Provenance; truck: Truck; locations: Location[]; menu: MenuItem[]; events: TruckEvent[];
   partnerships: Partnership[]; logs: ServiceLog[]; plans: Plan[]; checklist: ChecklistItem[]; campaignDraft: string;
 }
 export interface Analytics {
