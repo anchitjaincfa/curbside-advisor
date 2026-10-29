@@ -127,7 +127,7 @@ export function generateForecast(state: Workspace, locationId: string, date: str
   const criticalRatio = underage + avgCost > 0 ? underage / (underage + avgCost) : 0.5;
   const buffer = clamp(scenario.prepBufferPercent ?? 0, -30, 50);
   const policyBuffer = (criticalRatio - 0.5) * 0.2;
-  const desiredPrep = Math.max(0, Math.round(demand * (1 + policyBuffer + buffer / 100)));
+  const desiredPrep = Math.min(100_000, Math.max(0, Math.round(demand * (1 + policyBuffer + buffer / 100))));
   const capacityPrep = Math.min(state.truck.capacity, desiredPrep);
   const allocations = allocatePrep(state.menu, eligible ? capacityPrep : 0);
   const prep = allocations.reduce((s, a) => s + a.quantity, 0);

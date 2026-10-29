@@ -282,3 +282,13 @@ describe('review regressions: provenance, honest accuracy and strict imports', (
     expect(parseHistoryCSV(csv.replace('#curbside-history,v1', '#curbside-history,v2'), s, now).errors.join()).toContain('Unsupported');
   });
 });
+
+describe('forecast output bounds', () => {
+  it('keeps extreme valid historical demand and prep shortfalls within the schema contract', () => {
+    const s = base(); s.locations[0].baseDemand = 10_000;
+    for (let i = 1; i <= 8; i++) s.logs.push({ ...log('large-' + i, addDays(date, -i * 7), 'lakeside', 100_000), prepped: 100_000, waste: 0 });
+    const f = generateForecast(s, 'lakeside', date, undefined, { rainPercent: 0, demandMultiplier: 2, prepBufferPercent: 50 });
+    expect(f.demand).toBeLessThanOrEqual(100_000); expect(f.high).toBeLessThanOrEqual(100_000);
+    expect(f.stockShortfall).toBeLessThanOrEqual(100_000); expect(forecastSchema.safeParse(f).success).toBe(true);
+  });
+});
