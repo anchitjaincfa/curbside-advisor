@@ -2,6 +2,7 @@ import { createServer, request as nodeRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Workspace, WorkspaceResponse } from '../shared/types.js';
+import { validateWorkspace } from '../shared/schema.js';
 import { seedWorkspace } from '../shared/seed.js';
 import { generateForecast, getLocalDate } from '../shared/engine.js';
 import { handler } from '../server/handler.js';
@@ -60,9 +61,12 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
 
   it('requires session and exact Origin; health exposes only truthful capabilities', async () => {
     expect((await request('/api/workspace')).status).toBe(401);
+    expect((await request('/api/advisor', 'POST', { forecastId: 'missing', requestId: crypto.randomUUID() })).status).toBe(401);
     const health = await (await request('/api/health')).json();
     expect(health.capabilities).toEqual({ database: true, auth: true, weather: true, sms: false, ai: false });
     const state = await workspace();
+    expect((await request('/api/advisor', 'POST', { forecastId: 'missing', requestId: crypto.randomUUID() }, a, 'https://foreign.example')).status).toBe(403);
+    expect((await request('/api/advisor', 'POST', { forecastId: 'missing', requestId: crypto.randomUUID(), prompt: 'Do not accept client prose' }, a)).status).toBe(400);
     for (const originValue of ['https://foreign.example', null]) expect((await request('/api/workspace', 'PUT', state, a, originValue)).status).toBe(403);
     expect((await request('/api/account', 'DELETE', { confirmation: 'DELETE' }, a, 'https://foreign.example')).status).toBe(403);
   });
@@ -124,13 +128,17 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     const sample = seedWorkspace(true);
     const date = getLocalDate(sample.truck.timeZone);
     const forecast = generateForecast(sample, sample.locations[0]!.id, date);
+    sample.logs.forEach((log) => { log.forecastId = ''; });
     sample.plans = [{ id: 'immutable-plan', date, locationId: forecast.locationId, forecast, status: 'planned' }];
+    validateWorkspace(sample);
     const current = await workspace();
     const saved = await request('/api/workspace', 'PUT', { workspace: sample, revision: current.revision, replace: true, confirmation: 'REPLACE' }, a);
     expect(saved.status, await saved.clone().text()).toBe(200);
     const stored = await workspace();
     const withoutPlans = structuredClone(stored);
     withoutPlans.workspace.plans = [];
+    withoutPlans.workspace.logs.forEach((log) => { log.forecastId = ''; });
+    validateWorkspace(withoutPlans.workspace);
     expect((await request('/api/workspace', 'PUT', withoutPlans, a)).status).toBe(200);
     const removed = await workspace();
     const restore = await request('/api/workspace/restore', 'POST', { revision: removed.revision }, a);
@@ -138,6 +146,8 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     expect((await restore.json()).workspace.plans[0].forecast.id).toBe(forecast.id);
     const now = await workspace();
     now.workspace.plans[0]!.forecast.profitCents += 1;
+    now.workspace.plans[0]!.forecast.revenueCents += 1;
+    validateWorkspace(now.workspace);
     const rejected = await request('/api/workspace', 'PUT', now, a);
     expect(rejected.status).toBe(409);
     expect((await rejected.json()).code).toBe('SNAPSHOT_IMMUTABLE');
@@ -167,7 +177,9 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     const sample = seedWorkspace(true);
     const date = getLocalDate(sample.truck.timeZone);
     const forecast = generateForecast(sample, sample.locations[0]!.id, date);
+    sample.logs.forEach((log) => { log.forecastId = ''; });
     sample.plans = [{ id: 'cap-plan', date, locationId: forecast.locationId, forecast, status: 'planned' }];
+    validateWorkspace(sample);
     const response = await request('/api/workspace', 'PUT', { workspace: sample, revision: current.revision }, b);
     expect(response.status).toBe(413);
     expect((await response.json()).code).toBe('SNAPSHOT_LIMIT');

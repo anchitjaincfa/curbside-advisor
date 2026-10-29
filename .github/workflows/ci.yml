@@ -42,6 +42,16 @@ jobs:
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
       - run: npx playwright install --with-deps chromium
+      - name: Reset only ephemeral test auth counters
+        run: |
+          node --input-type=module <<'RESET_TEST_COUNTERS'
+          import pg from 'pg';
+          const url = new URL(process.env.DATABASE_URL);
+          if (!['127.0.0.1', 'localhost'].includes(url.hostname)) throw new Error('Refusing non-local test reset');
+          const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+          await pool.query('DELETE FROM "rateLimit"');
+          await pool.end();
+          RESET_TEST_COUNTERS
       - run: npm run test:e2e
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

@@ -103,3 +103,33 @@ export async function consumeLimit(ownerId: string, bucket: string, max: number,
   );
   if ((rows[0]?.count ?? max + 1) > max) throw new RequestLimit(Math.max(1, Math.ceil((windowStart + 1) * windowSeconds - Date.now() / 1000)));
 }
+
+export async function getSavedForecast(ownerId: string, forecastId: string): Promise<Workspace['plans'][number]['forecast'] | null> {
+  requireOwner(ownerId);
+  const { rows } = await getPool().query<{ document: Workspace['plans'][number]['forecast'] }>(
+    'SELECT document FROM curbside_forecast_snapshot WHERE owner_id = $1 AND forecast_id = $2',
+    [ownerId, forecastId],
+  );
+  return rows[0]?.document ?? null;
+}
+
+export async function exportAccount(ownerId: string) {
+  requireOwner(ownerId);
+  const current = await getWorkspace(ownerId);
+  const archive = await getPool().query<{ forecast_id: string; document: Workspace['plans'][number]['forecast']; created_at: Date }>(
+    'SELECT forecast_id,document,created_at FROM curbside_forecast_snapshot WHERE owner_id = $1 ORDER BY created_at,forecast_id', [ownerId],
+  );
+  const drafts = await getPool().query<{ request_id: string; forecast_id: string; state: string; result: unknown; created_at: Date; finished_at: Date | null }>(
+    'SELECT request_id,forecast_id,state,result,created_at,finished_at FROM curbside_ai_request WHERE owner_id = $1 ORDER BY created_at,request_id', [ownerId],
+  );
+  return {
+    exportVersion: 1,
+    exportedAt: new Date().toISOString(),
+    workspace: current.workspace,
+    forecastArchive: archive.rows.map((row) => ({ forecastId: row.forecast_id, forecast: row.document, createdAt: row.created_at.toISOString() })),
+    advisorDrafts: drafts.rows.map((row) => ({
+      requestId: row.request_id, forecastId: row.forecast_id, state: row.state, result: row.result,
+      createdAt: row.created_at.toISOString(), finishedAt: row.finished_at?.toISOString() ?? null,
+    })),
+  };
+}

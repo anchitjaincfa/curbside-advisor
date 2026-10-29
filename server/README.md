@@ -19,3 +19,12 @@
 - The immutable forecast registry is capped at2,000 entries per owner, checked under the workspace transaction lock. JSON-normalized snapshots compare correctly against JSONB; normal PUT cannot bypass the cap.
 - Migrations hold one PostgreSQL advisory lock connection across the library migration and wrap own versioned migrations in a transaction after checking the applied marker. Lock waits are bounded30seconds; failures log a safe class/code only.
 - NWS /points coordinates omit trailing decimal zeros, while cache coordinates retain four-decimal rounding. Non-OK/oversized provider bodies are canceled.
+
+## Optional AI draft (supplemental reviewed scope)
+- POST /api/advisor accepts only a current saved forecast ID and a UUID requestId, with session and exact Origin. It loads the owner's immutable registry snapshot and has no client-supplied prompt field.
+- Default-off AI_DRAFT_ENABLED=true plus VERCEL_ENV=production and per-request AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN enable a guarded attempt. Preview/local/sample/ineligible forecasts make zero provider calls. Model is pinned anthropic/claude-haiku-5.5; the endpoint is fixed HTTPS ai-gateway.vercel.sh/v1/chat/completions.
+- Native fetch uses redirect:error, a20-second timeout, max_tokens400, bounded response bytes and no retries. Provider receives only allowlisted categorical facts (location type/cover, eligibility, weather/rain-risk category, demand basis, contribution sign and stock constraint); no names, IDs, address, owner, contacts, email, phone, notes, CRM or numeric amounts.
+- Output is a plain editable draft. Digits/Unicode numeric characters, spelled number words, currency/percent amounts, markup, links and malformed/long replies are rejected. The deterministic briefing is the fallback; forecasts and workspace never mutate.
+- PostgreSQL transactions claim idempotency once per owner/request UUID and atomically cap attempts at5/account/UTCday and100/global/UTCday. Failed or invalid provider calls count. Pending duplicates do not send; completed duplicates return their cached result.
+- Health reports aiDraft configured/lastSuccessAt/lastErrorClass metadata; capabilities.ai is true only while configured and a successful stored reply exists without a later provider failure. No API key/token, provider response body or PII is logged. No paid-plan/topup setup is performed.
+- Migration002 adds owner-cascaded request/owner-quota records and anonymous daily global usage/status. Account deletion retains only anonymous aggregate global counts.
