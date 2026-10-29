@@ -37,7 +37,7 @@ export interface Forecast {
   demand: number; low: number; high: number; prep: number; stockShortfall: number; revenueCents: number;
   foodCostCents: number; processingCents: number; laborCents: number; travelCents: number; venueFeeCents: number; fixedCents: number;
   profitCents: number; breakEven: number | null; confidence: 'prior' | 'history'; historyCount: number;
-  allocations: Allocation[]; weatherSource: WeatherSnapshot['source']; weatherFetchedAt: string;
+  allocations: Allocation[]; weatherSource: WeatherSnapshot['source']; weatherFetchedAt: string; sample: boolean; weatherOverridden: boolean;
   factors: { label: string; value: string; detail: string }[]; inputSnapshot: ForecastInputs;
 }
 export interface Plan { id: string; date: string; locationId: string; forecast: Forecast; status: 'planned' | 'completed'; }
@@ -48,7 +48,7 @@ export interface Workspace {
 }
 export interface Analytics {
   revenueCents: number; profitCents: number; waste: number; sold: number; services: number;
-  wape: number | null; bias: number | null; observedWape: number | null; excluded: number; matched: number;
+  wape: number | null; bias: number | null; observedWape: number | null; excluded: number; matched: number; ineligibleForAccuracy?: number; sampleExcluded?: number;
   locations: { id: string; name: string; services: number; revenueCents: number; profitCents: number; sold: number }[];
 }
 export interface WorkspaceResponse { workspace: Workspace; revision: number; }

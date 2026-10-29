@@ -1,6 +1,7 @@
 import type { Allocation, Analytics, Forecast, Location, MenuItem, Scenario, ServiceLog, WeatherSnapshot, Workspace } from './types.js';
 
-export const MODEL_VERSION = 'curbside-1.0.0';
+import { forecastInputHash, gradeableForecast, localDateAt, MODEL_VERSION, serviceStartInstant } from './model.js';
+export { MODEL_VERSION } from './model.js';
 const dayMs = 86_400_000;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -9,11 +10,7 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const mean = (values: number[]) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
 const money = (cents: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(cents / 100);
 
-export function getLocalDate(timeZone: string, now: Date = new Date()): string {
-  const p = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-  const value = (name: string) => p.find(x => x.type === name)?.value || '';
-  return value('year') + '-' + value('month') + '-' + value('day');
-}
+export function getLocalDate(timeZone: string, now: Date = new Date()): string { return localDateAt(timeZone, now); }
 
 export function addDays(date: string, days: number): string {
   if (!Number.isInteger(days) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('A valid date and whole number of days are required.');
@@ -70,6 +67,8 @@ function serviceWeather(state: Workspace, location: Location, date: string, weat
   if (!weather || weather.source === 'unavailable' || weather.locationId !== location.id) {
     return { factor: 1, rain: null, known: false, warnings: ['Weather is unknown. No fair-weather uplift is assumed.'], detail: 'No usable service-window weather; baseline kept neutral.' };
   }
+  const orderedPeriods = [...weather.periods].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  if (orderedPeriods.some((period, i) => i > 0 && Date.parse(period.start) < Date.parse(orderedPeriods[i - 1].end))) return { factor: 1, rain: null, known: false, warnings: ['Weather periods overlap. Refresh a valid hourly forecast before planning.'], detail: 'Overlapping periods cannot establish service-window coverage.' };
   const start = minutes(state.truck.serviceStart), end = minutes(state.truck.serviceEnd);
   const matched = weather.periods.flatMap(period => {
     if (!Number.isFinite(Date.parse(period.start)) || !Number.isFinite(Date.parse(period.end))) return [];
@@ -96,12 +95,6 @@ function serviceWeather(state: Workspace, location: Location, date: string, weat
   return { factor: rainFactor * tempFactor * windFactor, rain, known: true, warnings, detail: Math.round(rain) + '% service-window rain probability; ' + Math.round(temp) + '°F; wind input ' + Math.round(wind) + ' mph.' };
 }
 
-function fingerprint(value: unknown): string {
-  const text = JSON.stringify(value);
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
 
 export function generateForecast(state: Workspace, locationId: string, date: string, weather?: WeatherSnapshot, scenario: Scenario = {}): Forecast {
   const location = state.locations.find(x => x.id === locationId);
@@ -116,16 +109,16 @@ export function generateForecast(state: Workspace, locationId: string, date: str
   const comparable = (sameWeekday.length >= 8 ? sameWeekday : uncensored).slice(0, 28);
   const historyCount = comparable.length;
   const confidence = historyCount >= 8 ? 'history' as const : 'prior' as const;
-  const prior = location.baseDemand || state.truck.baselineDemand;
+  const prior = location.baseDemand;
   const baselineDemand = Math.max(0, Math.round(confidence === 'history' ? mean(comparable.map(l => l.sold)) * 0.75 + prior * 0.25 : prior));
   const matchingWeather = weather?.locationId === locationId ? weather : undefined;
   const w = serviceWeather(state, location, date, matchingWeather, scenario);
   const matchingEvents = state.events.filter(e => e.confirmed && e.locationId === locationId && e.date === date && minutes(e.startTime) < minutes(state.truck.serviceEnd) && minutes(e.endTime) > minutes(state.truck.serviceStart));
   const eventFactor = 1 + Math.min(100, matchingEvents.reduce((sum, e) => sum + Math.max(0, e.upliftPercent), 0)) / 100;
-  const demand = Math.round(Math.max(0, baselineDemand * w.factor * eventFactor * clamp(scenario.demandMultiplier ?? 1, 0.25, 2)));
-  const uncertainty = confidence === 'prior' || !w.known ? 0.45 : 0.3;
+  const demand = Math.round(clamp(baselineDemand * w.factor * eventFactor * clamp(scenario.demandMultiplier ?? 1, 0.25, 2), 0, 100_000));
+  const uncertainty = confidence === 'prior' || !w.known || scenario.rainPercent !== undefined ? 0.45 : 0.3;
   const low = Math.max(0, Math.floor(demand * (1 - uncertainty)));
-  const high = Math.ceil(demand * (1 + uncertainty));
+  const high = Math.min(100_000, Math.ceil(demand * (1 + uncertainty)));
   const active = state.menu.filter(m => m.active && m.mixPercent > 0);
   const totalMix = active.reduce((s, m) => s + m.mixPercent, 0);
   const avgPrice = totalMix ? active.reduce((s, m) => s + m.priceCents * m.mixPercent, 0) / totalMix : 0;
@@ -159,8 +152,13 @@ export function generateForecast(state: Workspace, locationId: string, date: str
   if (location.confirmedOn && dateNumber(date) - dateNumber(location.confirmedOn) > 90) warnings.push('Operator site verification is over 90 days old. Confirm access again.');
   if (eligible && profitCents <= 0) warnings.push('This service is projected to make a loss after the costs entered.');
   const inputSnapshot = clone({ truck: state.truck, location, menu: state.menu, events: matchingEvents, history, ...(matchingWeather ? { weather: matchingWeather } : {}), scenario });
-  const inputHash = fingerprint({ date, inputSnapshot, modelVersion: MODEL_VERSION });
+  const inputHash = forecastInputHash(date, inputSnapshot);
   const generatedAt = new Date().toISOString();
+  const sample = matchingWeather?.source === 'sample';
+  const weatherOverridden = scenario.rainPercent !== undefined;
+  const startInstant = serviceStartInstant(date, state.truck.serviceStart, state.truck.timeZone);
+  if (!sample && startInstant !== null && Date.parse(generatedAt) >= startInstant) warnings.push('Retrospective plan: generated after service began. Excluded from forecast accuracy.');
+  if (matchingWeather && !sample && startInstant !== null && (Date.parse(matchingWeather.fetchedAt) >= startInstant || Date.parse(matchingWeather.generatedAt) >= startInstant)) warnings.push('Retrospective weather: fetched or generated after service began. Excluded from forecast accuracy.');
   const factors = [
     { label: confidence === 'history' ? 'History baseline' : 'Location prior', value: baselineDemand + ' portions', detail: confidence === 'history' ? '75% mean of ' + historyCount + ' comparable uncensored services + 25% operator prior; same weekday used when at least 8 exist.' : 'Operator-entered base demand. No learned forecast is claimed.' },
     { label: 'Weather', value: w.known ? '×' + w.factor.toFixed(2) : 'Unknown', detail: w.detail },
@@ -168,7 +166,7 @@ export function generateForecast(state: Workspace, locationId: string, date: str
     { label: 'Prep policy', value: (policyBuffer * 100 + buffer).toFixed(0) + '% buffer', detail: 'Illustrative underage/overage tradeoff (lost contribution versus food cost), plus your ' + buffer + '% scenario adjustment. Not a calibrated demand quantile. Portion-stock and capacity caps apply.' },
     { label: 'Accounting', value: 'Service contribution', detail: 'All prepped food is costed once, including waste/comps. One transaction per sold portion assumed. Includes entered labor, venue, fuel/travel and commissary; excludes tax, depreciation and unentered owner salary.' }
   ];
-  return { id: 'fc-' + inputHash + '-' + globalThis.crypto.randomUUID(), modelVersion: MODEL_VERSION, date, locationId, locationName: location.name, generatedAt, inputHash, eligible, reasons, warnings, baselineDemand, weatherFactor: w.factor, eventFactor, demand, low, high, prep, stockShortfall: eligible ? Math.max(0, desiredPrep - prep) : 0, revenueCents, foodCostCents, processingCents, laborCents, travelCents, venueFeeCents, fixedCents, profitCents, breakEven, confidence, historyCount, allocations, weatherSource: matchingWeather?.source ?? 'unavailable', weatherFetchedAt: matchingWeather?.fetchedAt ?? '', factors, inputSnapshot };
+  return { id: 'fc-' + inputHash + '-' + globalThis.crypto.randomUUID(), modelVersion: MODEL_VERSION, date, locationId, locationName: location.name, generatedAt, inputHash, eligible, reasons, warnings, baselineDemand, weatherFactor: w.factor, eventFactor, demand, low, high, prep, stockShortfall: eligible ? Math.max(0, desiredPrep - prep) : 0, revenueCents, foodCostCents, processingCents, laborCents, travelCents, venueFeeCents, fixedCents, profitCents, breakEven, confidence, historyCount, allocations, weatherSource: weatherOverridden ? 'manual' : matchingWeather?.source ?? 'unavailable', weatherFetchedAt: matchingWeather?.fetchedAt ?? '', sample, weatherOverridden, factors, inputSnapshot };
 }
 
 export function rankLocations(state: Workspace, date: string, weatherByLocation: Record<string, WeatherSnapshot> = {}, scenario: Scenario = {}): Forecast[] {
@@ -182,7 +180,7 @@ export function buildBrief(state: Workspace, forecast: Forecast, backup?: Foreca
     'Park at ' + forecast.locationName + ', ' + state.truck.serviceStart + '–' + state.truck.serviceEnd + '.',
     'Prep ' + forecast.prep + ' portions. Estimated demand: ' + forecast.demand + ' (uncalibrated planning range ' + forecast.low + '–' + forecast.high + ').',
     'Projected revenue ' + money(forecast.revenueCents) + '; service contribution ' + money(forecast.profitCents) + ' after entered costs.',
-    forecast.weatherSource === 'unavailable' ? 'Weather is unknown: check conditions before travel.' : 'Weather source: ' + (forecast.weatherSource === 'nws' ? 'National Weather Service' : forecast.weatherSource + ' assumptions') + '. Check the hourly window before departure.',
+    forecast.weatherOverridden ? 'Weather uses your manual rain scenario, not an NWS forecast. Check conditions before travel.' : forecast.weatherSource === 'unavailable' ? 'Weather is unknown: check conditions before travel.' : 'Weather source: ' + (forecast.weatherSource === 'nws' ? 'National Weather Service' : forecast.weatherSource + ' assumptions') + '. Check the hourly window before departure.',
     'Check in halfway through service. If sales are under half the base pace, reduce the next batch and review closing early.',
   ];
   if (backup?.eligible && backup.locationId !== forecast.locationId) text.push('Backup: ' + backup.locationName + ' — confirm access before moving.');
@@ -196,10 +194,11 @@ export function serviceProfit(log: ServiceLog): number {
 
 export function analyze(state: Workspace): Analytics {
   const forecasts = new Map(state.plans.map(p => [p.forecast.id, p.forecast]));
-  const matched = state.logs.flatMap(log => {
+  const linked = state.logs.flatMap(log => {
     const forecast = forecasts.get(log.forecastId);
     return forecast && forecast.date === log.date && forecast.locationId === log.locationId ? [{ log, forecast }] : [];
   });
+  const matched = linked.filter(x => gradeableForecast(x.forecast));
   const uncensored = matched.filter(x => !x.log.soldOut && x.log.comped === 0);
   const actualTotal = uncensored.reduce((s, x) => s + x.log.sold, 0);
   const allTotal = matched.reduce((s, x) => s + x.log.sold, 0);
@@ -213,6 +212,7 @@ export function analyze(state: Workspace): Analytics {
     bias: enough ? uncensored.reduce((s, x) => s + x.forecast.demand - x.log.sold, 0) / actualTotal : null,
     observedWape: matched.length >= 5 && allTotal > 0 ? matched.reduce((s, x) => s + Math.abs(x.log.sold - x.forecast.demand), 0) / allTotal : null,
     excluded: matched.length - uncensored.length, matched: matched.length,
+    ineligibleForAccuracy: linked.length - matched.length, sampleExcluded: linked.filter(x => x.forecast.sample).length,
     locations: state.locations.map(location => {
       const logs = state.logs.filter(l => l.locationId === location.id);
       return { id: location.id, name: location.name, services: logs.length, revenueCents: logs.reduce((s, l) => s + l.revenueCents, 0), profitCents: logs.reduce((s, l) => s + serviceProfit(l), 0), sold: logs.reduce((s, l) => s + l.sold, 0) };

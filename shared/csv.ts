@@ -1,11 +1,12 @@
 import type { ServiceLog, Workspace } from './types.js';
 import { serviceLogSchema } from './schema.js';
+import { localDateAt } from './model.js';
 
 const fields: (keyof ServiceLog)[] = ['id', 'date', 'locationId', 'prepped', 'sold', 'comped', 'waste', 'revenueCents', 'foodCostCents', 'laborCents', 'feesCents', 'otherCents', 'soldOut', 'soldOutTime', 'forecastId', 'notes'];
 const numeric = new Set<keyof ServiceLog>(['prepped', 'sold', 'comped', 'waste', 'revenueCents', 'foodCostCents', 'laborCents', 'feesCents', 'otherCents']);
 const required = fields.filter(f => !['soldOutTime', 'forecastId', 'notes'].includes(f));
-const unprotect = (value: string) => /^'(?:'|[ \t\r\n]*[=+@-])/.test(value) ? value.slice(1) : value;
-const protect = (value: string) => /^(?:'|[ \t\r\n]*[=+@-])/.test(value) ? "'" + value : value;
+const unprotect = (value: string) => /^'(?:'|[ \t\r\n]*[\t\r\n]|[ \t\r\n]*[=+@-])/.test(value) ? value.slice(1) : value;
+const protect = (value: string) => /^(?:'|[ \t\r\n]*[\t\r\n]|[ \t\r\n]*[=+@-])/.test(value) ? "'" + value : value;
 const quote = (value: unknown) => {
   const s = typeof value === 'string' ? protect(value) : String(value);
   return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
@@ -38,14 +39,17 @@ function readRows(text: string): string[][] {
   return rows;
 }
 
-const signature = (row: ServiceLog) => [row.date, row.locationId, row.prepped, row.sold, row.revenueCents].join('|');
+const signature = (row: ServiceLog) => [row.date, row.locationId].join('|');
+const formatMarker = ['#curbside-history', 'v1'];
 
-export function parseHistoryCSV(text: string, state: Workspace): { rows: ServiceLog[]; errors: string[] } {
+export function parseHistoryCSV(text: string, state: Workspace, now: Date = new Date()): { rows: ServiceLog[]; errors: string[] } {
   if (text.length > 2_000_000) return { rows: [], errors: ['CSV exceeds the 2 MB import limit. Split it into smaller files.'] };
   let parsed: string[][];
   try { parsed = readRows(text.replace(/^\uFEFF/, '')); } catch (error) { return { rows: [], errors: [error instanceof Error ? error.message : 'Invalid CSV.'] }; }
   if (!parsed.length) return { rows: [], errors: ['CSV is empty. Download the history template first.'] };
-  const header = parsed[0].map(h => h.trim());
+  if (parsed[0].length !== 2 || parsed[0][0] !== formatMarker[0] || parsed[0][1] !== formatMarker[1]) return { rows: [], errors: ['Unsupported history CSV format. Download the version 1 template (#curbside-history,v1).'] };
+  if (parsed.length < 2) return { rows: [], errors: ['CSV is missing its column headers.'] };
+  const header = parsed[1].map(h => h.trim());
   const duplicates = header.filter((h, i) => header.indexOf(h) !== i);
   const missing = required.filter(f => !header.includes(f));
   const unknown = header.filter(h => !fields.includes(h as keyof ServiceLog));
@@ -54,13 +58,16 @@ export function parseHistoryCSV(text: string, state: Workspace): { rows: Service
     ...(missing.length ? ['Missing headers: ' + missing.join(', ')] : []),
     ...(unknown.length ? ['Unknown headers: ' + unknown.join(', ') + '. Monetary columns must be integer cents.'] : [])
   ] };
-  if (parsed.length - 1 + state.logs.length > 5000) return { rows: [], errors: ['Import would exceed 5,000 service records.'] };
+  if (parsed.length - 2 + state.logs.length > 5000) return { rows: [], errors: ['Import would exceed 5,000 service records.'] };
   const locations = new Set(state.locations.map(l => l.id));
   const ids = new Set(state.logs.map(l => l.id));
   const signatures = new Set(state.logs.map(signature));
   const forecasts = new Map(state.plans.map(p => [p.forecast.id, p.forecast]));
+  const linkedForecastIds = new Set(state.logs.filter(l => l.forecastId).map(l => l.forecastId));
+  const today = localDateAt(state.truck.timeZone, now);
   const rows: ServiceLog[] = [], errors: string[] = [];
-  for (let i = 1; i < parsed.length; i++) {
+  for (let i = 2; i < parsed.length; i++) {
+    if (errors.length >= 99) { errors.push('Stopped after 99 row errors. Fix these rows and import again.'); break; }
     const label = 'Row ' + (i + 1) + ': ';
     if (parsed[i].length !== header.length) { errors.push(label + 'Column count does not match the header.'); continue; }
     const raw: Record<string, unknown> = { soldOutTime: '', forecastId: '', notes: '' };
@@ -81,21 +88,22 @@ export function parseHistoryCSV(text: string, state: Workspace): { rows: Service
     const result = serviceLogSchema.safeParse(raw);
     if (!result.success) { errors.push(label + result.error.issues.map(e => e.path.join('.') + ': ' + e.message).join('; ')); continue; }
     const log = result.data as ServiceLog;
+    if (log.date > today) { errors.push(label + 'Actual service records cannot be in the future for the truck timezone.'); continue; }
     if (!locations.has(log.locationId)) { errors.push(label + 'Unknown locationId "' + log.locationId + '". Add that location first.'); continue; }
     if (ids.has(log.id) || signatures.has(signature(log))) { errors.push(label + 'Duplicate service record or identifier.'); continue; }
     if (log.forecastId) {
+      if (linkedForecastIds.has(log.forecastId)) { errors.push(label + 'A forecast may be linked to only one actual service.'); continue; }
       const forecast = forecasts.get(log.forecastId);
       if (!forecast || forecast.date !== log.date || forecast.locationId !== log.locationId) { errors.push(label + 'Linked forecast does not match an existing plan.'); continue; }
     }
-    ids.add(log.id); signatures.add(signature(log)); rows.push(log);
-    if (errors.length >= 100) { errors.push('Stopped after 100 errors. Fix these rows and import again.'); break; }
+    ids.add(log.id); signatures.add(signature(log)); if (log.forecastId) linkedForecastIds.add(log.forecastId); rows.push(log);
   }
-  if (parsed.length === 1) errors.push('Template contains no service records yet.');
-  return { rows, errors };
+  if (parsed.length === 2) errors.push('Template contains no service records yet.');
+  return { rows: errors.length ? [] : rows, errors };
 }
 
 export function exportHistoryCSV(logs: ServiceLog[]): string {
-  return fields.join(',') + '\r\n' + logs.map(log => fields.map(field => quote(log[field])).join(',')).join('\r\n') + (logs.length ? '\r\n' : '');
+  return formatMarker.join(',') + '\r\n' + fields.join(',') + '\r\n' + logs.map(log => fields.map(field => quote(log[field])).join(',')).join('\r\n') + (logs.length ? '\r\n' : '');
 }
 
-export function historyCSVTemplate(): string { return fields.join(',') + '\r\n'; }
+export function historyCSVTemplate(): string { return formatMarker.join(',') + '\r\n' + fields.join(',') + '\r\n'; }
