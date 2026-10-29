@@ -1,6 +1,11 @@
 name: Production smoke
 on:
   workflow_dispatch:
+    inputs:
+      browser_checks:
+        description: 'Repeat desktop/mobile checks against production'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -21,7 +26,9 @@ jobs:
         continue-on-error: true
         run: npx tsx scripts/production-smoke.ts
       - run: npx playwright install --with-deps chromium
+        if: inputs.browser_checks == true
       - name: Exercise the deployed UI on desktop and mobile
+        if: inputs.browser_checks == true
         env:
           PLAYWRIGHT_BASE_URL: https://curbside-advisor.vercel.app
         run: npm run test:e2e
@@ -29,7 +36,7 @@ jobs:
         if: steps.live_api.outcome == 'failure'
         run: exit 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+        if: always() && inputs.browser_checks == true
         with:
           name: production-browser-evidence
           path: |
