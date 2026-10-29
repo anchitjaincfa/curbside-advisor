@@ -40,5 +40,10 @@
     "@types/node": "26.6.6",
     "@types/pg": "8.23.1",
     "@vercel/node": "28.0.1"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "4.6.7"
+    }
   }
 }

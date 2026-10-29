@@ -143,6 +143,24 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
     await page.unroute('**/api/workspace',conflictResponse);
+    let expireOnce=true;
+    const expiredResponse=async(route:import('@playwright/test').Route)=>{
+      if(route.request().method()==='PUT'&&expireOnce){expireOnce=false;await route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({error:'Session expired.'})});}
+      else await route.continue();
+    };
+    await page.route('**/api/workspace',expiredResponse);
+    await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Truck name',{exact:true}).fill('Expired-session pending truck');
+    await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await page.getByRole('button',{name:'Back up & sign in again',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Email address',{exact:true}).fill(email);
+    await modal.getByLabel('Password',{exact:true}).fill(password);
+    await modal.getByRole('button',{name:'Sign in',exact:true}).click();
+    await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
+    await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
+    await page.unroute('**/api/workspace',expiredResponse);
     await page.getByRole('button',{name:'Sign out',exact:true}).click();
     await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
     modal=await openAuth(false);
