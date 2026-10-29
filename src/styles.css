@@ -17,3 +17,6 @@ input::placeholder,textarea::placeholder,.field input::placeholder{color:#6a775e
 .permit-disclaimer{font-size:11px;color:#65725a;line-height:1.8;background:#f2f3e7;border:1px solid #e2e7d5;border-radius:7px;padding:15px 18px;margin:10px 0 23px}.day-card .badge-row{margin:3px 0;gap:4px}.day-card .badge{font-size:9px;white-space:normal;text-align:left}.saved-plan-bar .badge-row>span{margin:0;display:inline-flex}.saved-plan-bar .badge-row{margin:9px 0 0}.compare-card .badge-row{align-items:flex-start}.compare-card .badge{white-space:normal}.hero-card .badge{white-space:normal}@media(max-width:600px){.permit-disclaimer{font-size:10px;padding:13px 15px}.day-card .badge{font-size:9px}.saved-plan-bar>.btn{margin-left:0}}
 
 .sidebar{overflow-y:auto}.sidebar nav{flex-shrink:0}.sidebar-bottom{flex-shrink:0}@media(max-height:800px){.sidebar-tip{display:none}.sidebar-bottom{padding-top:20px}}@media(max-width:800px){.sidebar.open{overscroll-behavior:contain}}
+
+/* Cloud axe findings: retain the sage/ochre palette with comfortable text contrast. */
+.metric.accent .metric-label,.metric.accent>small,.brief-teaser .eyebrow,.brief-teaser>p,.brief-teaser>small{color:#526149}.map-compass{color:#59654e}.factor-num{color:#6c5835}
