@@ -16,4 +16,23 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npx tsx scripts/production-smoke.ts
+      - name: Verify real account, weather, archive and Claude response
+        id: live_api
+        continue-on-error: true
+        run: npx tsx scripts/production-smoke.ts
+      - run: npx playwright install --with-deps chromium
+      - name: Exercise the deployed UI on desktop and mobile
+        env:
+          PLAYWRIGHT_BASE_URL: https://curbside-advisor.vercel.app
+        run: npm run test:e2e
+      - name: Require verified live API and AI results
+        if: steps.live_api.outcome == 'failure'
+        run: exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: production-browser-evidence
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
