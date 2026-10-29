@@ -1,0 +1,136 @@
+import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+async function navigate(page: Page, label: string) {
+  const button = page.getByRole('button', {name:label, exact:true});
+  if (!await button.isVisible()) await page.getByRole('button', {name:'Open navigation',exact:true}).click();
+  await button.click();
+}
+test('demo stays local, all screens work, accessible forms retain focus and edits persist', async ({page}, testInfo) => {
+  const apiCalls:string[] = [], errors:string[] = [];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/api/**', route=>{apiCalls.push(route.request().url());return route.abort();});
+  await page.goto('/');
+  await expect(page.getByRole('heading',{name:/Good morning/})).toBeVisible();
+  await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
+  await page.screenshot({path:'test-results/dashboard-'+testInfo.project.name+'.png',fullPage:true});
+  const accessibility = await new AxeBuilder({page}).analyze();
+  expect(accessibility.violations.filter(v=>['critical','serious'].includes(v.impact||''))).toEqual([]);
+  for (const label of ['Locations','Week planner','Menu & prep','Events','Partnerships','Service logs','Insights','Briefs','Settings']) {
+    await navigate(page,label);
+    await expect(page.locator('main')).toBeVisible();
+    await expect(page.locator('main h2').first()).toBeVisible();
+  }
+  await navigate(page,'Locations');
+  await page.getByRole('button',{name:'Add location',exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Location name').fill('Test courtyard');
+  await dialog.getByLabel('Address / neighborhood').fill('100 Sample Street, San Francisco');
+  await dialog.getByLabel('Operator-confirmed eligibility').selectOption('confirmed');
+  // Typing in a later field must not jump focus to the first control.
+  const notes=dialog.getByLabel('Notes, restrictions & provenance');
+  await notes.pressSequentially('Confirmed with venue',{delay:5});
+  await expect(notes).toBeFocused();
+  await expect(notes).toHaveValue('Confirmed with venue');
+  await dialog.getByRole('button',{name:'Save location',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByLabel('Search locations').fill('Test courtyard');
+  await expect(page.getByRole('heading',{name:'Test courtyard',exact:true})).toBeVisible();
+  await page.reload();
+  await navigate(page,'Locations');
+  await page.getByLabel('Search locations').fill('Test courtyard');
+  await expect(page.getByRole('heading',{name:'Test courtyard',exact:true})).toBeVisible();
+  await navigate(page,'Today');
+  const task=page.getByLabel('New checklist task');
+  await task.fill('Check cold storage');
+  await page.getByRole('button',{name:'Add task',exact:true}).click();
+  await expect(page.getByLabel('Check cold storage',exact:true)).not.toBeChecked();
+  await page.getByLabel('Check cold storage',exact:true).check();
+  await expect(page.getByLabel('Check cold storage',exact:true)).toBeChecked();
+  await page.reload();
+  await expect(page.getByLabel('Check cold storage',exact:true)).toBeChecked();
+  expect(apiCalls).toEqual([]);
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth+2)).toBe(true);
+});
+
+test('JSON backup export/import round-trips and malformed import leaves demo intact', async ({page})=>{
+  await page.goto('/');
+  await navigate(page,'Settings');
+  const downloadPromise=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Download JSON backup',exact:true}).click();
+  const download=await downloadPromise;
+  const stream=await download.createReadStream();
+  const chunks:Buffer[]=[]; if(stream)for await(const chunk of stream)chunks.push(Buffer.from(chunk));
+  const data=Buffer.concat(chunks).toString('utf8');
+  const backup=JSON.parse(data);
+  expect(backup.schemaVersion).toBe(1);
+  expect(backup.locations.length).toBeGreaterThan(0);
+  await page.getByLabel('Import workspace JSON').setInputFiles({name:'broken.json',mimeType:'application/json',buffer:Buffer.from('{"schemaVersion":999}')});
+  await expect(page.getByRole('dialog',{name:'Replace workspace from backup?'})).toHaveCount(0);
+  await page.getByLabel('Import workspace JSON').setInputFiles({name:'backup.json',mimeType:'application/json',buffer:Buffer.from(data)});
+  await expect(page.getByRole('dialog',{name:'Replace workspace from backup?'})).toBeVisible();
+  await page.getByRole('button',{name:'Back up & replace workspace',exact:true}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText(backup.truck.name,{exact:true}).first()).toBeVisible();
+});
+
+test('cloud account lifecycle, form focus, durable save and private data isolation', async ({page,context,baseURL})=>{
+  test.skip(!!process.env.PLAYWRIGHT_DEMO_ONLY,'Preview intentionally has no account APIs.');
+  const email='curbside-e2e-'+Date.now()+'-'+Math.random().toString(16).slice(2)+'@example.test';
+  let password='Curbside-test-pass-42!';
+  const origin=new URL(baseURL!).origin;
+  async function openAuth(signup=false) {
+    await page.getByRole('button',{name:'Sign in',exact:true}).click();
+    const modal=page.getByRole('dialog');
+    if(signup)await modal.getByRole('button',{name:'Create account',exact:true}).click();
+    return modal;
+  }
+  try {
+    await page.goto('/');
+    let modal=await openAuth(true);
+    await modal.getByLabel('Your name',exact:true).fill('Test operator');
+    await modal.getByLabel('Email address',exact:true).fill(email);
+    const pass=modal.getByLabel('Password',exact:true);
+    await pass.pressSequentially(password,{delay:5});
+    await expect(pass).toBeFocused();
+    await expect(pass).toHaveValue(password);
+    await modal.getByRole('button',{name:'Create account',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeVisible();
+    await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
+    await navigate(page,'Settings');
+    await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Truck name',exact:true).fill('Durable test truck');
+    await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
+    await expect(page.locator('.truck-switcher')).toContainText('Durable test truck');
+    await page.getByRole('button',{name:'Sign out',exact:true}).click();
+    await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
+    modal=await openAuth(false);
+    await modal.getByLabel('Email address',exact:true).fill(email);
+    await modal.getByLabel('Password',exact:true).fill(password);
+    await modal.getByRole('button',{name:'Sign in',exact:true}).click();
+    await expect(page.locator('.truck-switcher')).toContainText('Durable test truck');
+    await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
+    await navigate(page,'Settings');
+    await page.getByRole('button',{name:'Change password',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Current password',exact:true).fill(password);
+    password='Curbside-test-pass-99!';
+    await modal.getByLabel('New password',exact:true).fill(password);
+    await modal.getByRole('button',{name:'Change password',exact:true}).click();
+    await expect(modal).toHaveCount(0);
+    await page.getByRole('button',{name:'Delete account & data',exact:true}).click();
+    modal=page.getByRole('dialog');
+    await modal.getByLabel('Current password',exact:true).fill(password);
+    await modal.getByRole('button',{name:'Back up & permanently delete',exact:true}).click();
+    await expect(page.getByText('Demo workspace · sample data')).toBeVisible();
+    const unauthorized=await context.request.get('/api/workspace');
+    expect(unauthorized.status()).toBe(401);
+  } finally {
+    // Remove only this test-created account if an assertion interrupted its UI cleanup.
+    await context.request.post('/api/auth/sign-in/email',{headers:{Origin:origin},data:{email,password}});
+    await context.request.delete('/api/account',{headers:{Origin:origin},data:{confirmation:'DELETE',password}});
+  }
+});
