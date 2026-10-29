@@ -11,3 +11,11 @@
 - Health capability flags reflect deployment configuration (not a database reachability probe), and never reveal secrets.
 - NWS requests require an authenticated location that belongs to the owner. The proxy only requests HTTPS api.weather.gov, rejects redirects, includes User-Agent, applies 8-second timeout/2MiB response cap, and keeps at most256 coordinate caches. Fresh TTL10min; stale fallback max6h is explicitly labeled and preserves original fetchedAt/issue time. Unsupported/unavailable coverage returns no sample data.
 - No cron, AI network adapter or SMS sending exists. Those capability flags are false.
+
+## Reviewed hardening
+- Production sets NODEJS_HELPERS=0. Custom JSON is read from the raw stream; auth bodies are capped at16KiB including chunked transfer, then the exact string is passed to the maintained Node adapter's consumed-body fallback.
+- Direct /api/auth/delete-user routes are blocked so the custom account endpoint cannot be bypassed. Account deletion always requires the current password and a deliberate DELETE confirmation. A durable five-per-15-minute owner limit protects this server-side library API operation.
+- Reset and restore share a durable20-per-15-minute owner limit. Retry-After uses the actual remaining bucket duration.
+- The immutable forecast registry is capped at2,000 entries per owner, checked under the workspace transaction lock. JSON-normalized snapshots compare correctly against JSONB; normal PUT cannot bypass the cap.
+- Migrations hold one PostgreSQL advisory lock connection across the library migration and wrap own versioned migrations in a transaction after checking the applied marker. Lock waits are bounded30seconds; failures log a safe class/code only.
+- NWS /points coordinates omit trailing decimal zeros, while cache coordinates retain four-decimal rounding. Non-OK/oversized provider bodies are canceled.

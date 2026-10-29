@@ -28,6 +28,7 @@ describe('fixed-host NWS weather', () => {
     const cached = await getWeather('l2', 37.8, -122.2, fetcher, now + 5000);
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(cached.locationId).toBe('l2');
+    expect(String(fetcher.mock.calls[0]?.[0])).toBe('https://api.weather.gov/points/37.8,-122.2');
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ redirect: 'error' });
     expect(fetcher.mock.calls[0]?.[1]?.headers).toHaveProperty('User-Agent');
   });

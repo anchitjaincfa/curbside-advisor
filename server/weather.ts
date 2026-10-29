@@ -25,8 +25,14 @@ async function providerJSON(raw: string, fetcher: typeof fetch): Promise<Record<
     },
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error('Weather provider unavailable');
-  if (Number(response.headers.get('content-length') || 0) > MAX_BYTES) throw new Error('Weather response too large');
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Weather provider unavailable');
+  }
+  if (Number(response.headers.get('content-length') || 0) > MAX_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Weather response too large');
+  }
   const reader = response.body?.getReader();
   if (!reader) throw new Error('Weather response is empty');
   const chunks: Uint8Array[] = [];
@@ -81,13 +87,14 @@ export async function getWeather(
 ): Promise<WeatherSnapshot> {
   if (!validUSCoordinates(lat, lon)) throw new Error('Coordinates are outside the US pilot bounds');
   const key = lat.toFixed(4) + ',' + lon.toFixed(4);
+  const pointsCoordinates = String(Number(lat.toFixed(4))) + ',' + String(Number(lon.toFixed(4)));
   const prior = cache.get(key);
   if (prior && now - prior.savedAt < TTL) return { ...structuredClone(prior.snapshot), locationId };
   try {
     let hourlyUrl = prior?.hourlyUrl;
     let grid = prior?.snapshot.grid;
     if (!hourlyUrl) {
-      const points = object((await providerJSON('https://' + HOST + '/points/' + key, fetcher)).properties);
+      const points = object((await providerJSON('https://' + HOST + '/points/' + pointsCoordinates, fetcher)).properties);
       hourlyUrl = String(points.forecastHourly ?? '');
       validWeatherUrl(hourlyUrl);
       grid = [points.gridId, points.gridX, points.gridY].join('/');
