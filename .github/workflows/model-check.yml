@@ -1,0 +1,31 @@
+name: Domain and backend verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  domain-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: curbside_test }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/curbside_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/curbside_test
+      BETTER_AUTH_SECRET: ci-only-secret-012345678901234567890123456789
+      APP_ORIGIN: http://127.0.0.1:4173
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit -p tsconfig.server.json
+      - run: npm run migrate
+      - run: npm test
