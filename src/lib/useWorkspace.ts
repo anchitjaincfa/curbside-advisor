@@ -19,6 +19,9 @@ export default function useWorkspace(mode: Mode, userId?: string) {
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const errorKind = useRef<'save' | 'validation' | 'auth' | 'load' | 'conflict' | null>(null);
   const [hasPendingChanges, setPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const stateRef = useRef(state), revisionRef = useRef(0), generation = useRef(0);
@@ -52,16 +55,17 @@ export default function useWorkspace(mode: Mode, userId?: string) {
           } else throw problem;
         }
         if (generation.current !== epoch) return;
-        revisionRef.current = result.revision; setRevision(result.revision); retries.current = 0; setError(null); succeeded = true;
+        revisionRef.current = result.revision; setRevision(result.revision); retries.current = 0; setError(null); errorKind.current = null; setSaveFailed(false); setSessionExpired(false); succeeded = true;
       } catch (problem) {
         if (generation.current !== epoch) return;
         dirty.current = true; replacing.current ||= replacingNow;
         if (problem instanceof ApiError && problem.status === 409) {
-          blocked.current = true; setConflict(true); setError('This workspace changed in another tab, or a saved forecast was modified. Autosave is paused. Download your pending backup, then reload the cloud version.');
+          blocked.current = true; errorKind.current = 'conflict'; setSaveFailed(false); setConflict(true); setError('This workspace changed in another tab, or a saved forecast was modified. Autosave is paused. Download your pending backup, then reload the cloud version.');
         } else if (problem instanceof ApiError && problem.status === 401) {
-          blocked.current = true; setError('Your session expired. Download a pending backup before signing in again.');
+          blocked.current = true; errorKind.current = 'auth'; setSessionExpired(true); setSaveFailed(false); setError('Your session expired. Download a pending backup before signing in again.');
         } else {
           const status = problem instanceof ApiError ? problem.status : 0;
+          errorKind.current = 'save'; setSaveFailed(true);
           retry = (status === 0 || status >= 500 || status === 429) && retries.current < 3;
           setError((problem instanceof Error ? problem.message : 'Your changes could not be saved.') + (retry ? ' Retrying automatically.' : ' Use Retry saving, or download a pending backup.'));
         }
@@ -86,7 +90,7 @@ export default function useWorkspace(mode: Mode, userId?: string) {
     loaded.current = false; setLoadFailed(false); setLoading(mode === 'cloud');
     if (mode === 'demo') {
       publish(initialDemo()); dirty.current = false; replacing.current = false; blocked.current = false;
-      revisionRef.current = 0; setRevision(0); setConflict(false); setError(null); setSaving(false); setPending(false);
+      revisionRef.current = 0; setRevision(0); setConflict(false); setError(null); errorKind.current = null; setSaveFailed(false); setSessionExpired(false); setSaving(false); setPending(false);
       loadedIdentity.current = identity; loaded.current = true; setLoading(false); return;
     }
     // A different account gets no prior account or sample data. Reload of the same account preserves pending backup until success.
@@ -96,9 +100,9 @@ export default function useWorkspace(mode: Mode, userId?: string) {
       if (generation.current !== epoch || currentIdentity.current !== identity) return;
       publish(validateWorkspace(response.workspace)); revisionRef.current = response.revision; setRevision(response.revision);
       dirty.current = false; replacing.current = false; blocked.current = false; retries.current = 0;
-      setPending(false); setConflict(false); setError(null); loaded.current = true; loadedIdentity.current = identity;
+      setPending(false); setConflict(false); setError(null); errorKind.current = null; setSaveFailed(false); setSessionExpired(false); loaded.current = true; loadedIdentity.current = identity;
     } catch (problem) {
-      if (generation.current === epoch) { setLoadFailed(true); setError(problem instanceof Error ? problem.message : 'Could not open your workspace.'); }
+      if (generation.current === epoch) { setLoadFailed(true); errorKind.current = problem instanceof ApiError && problem.status === 401 ? 'auth' : 'load'; setSessionExpired(errorKind.current === 'auth'); setError(problem instanceof Error ? problem.message : 'Could not open your workspace.'); }
     } finally { if (generation.current === epoch) setLoading(false); }
   }, [identity, mode]);
   reloadRef.current = reload;
@@ -116,18 +120,20 @@ export default function useWorkspace(mode: Mode, userId?: string) {
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, []);
   const update = useCallback((value: Update, replace: boolean) => {
-    if (mode === 'cloud' && (!loaded.current || blocked.current)) { setError(blocked.current ? 'Saving is paused. Download your pending backup, then reload the cloud version.' : 'Wait for the cloud workspace to load before editing.'); return false; }
+    if (mode === 'cloud' && (!loaded.current || blocked.current)) { if (!blocked.current) { errorKind.current = 'load'; setError('Wait for the cloud workspace to load before editing.'); } return false; }
     try {
       const candidate = typeof value === 'function' ? value(stateRef.current) : value;
       const next = validateWorkspace(mode === 'demo' ? { ...candidate, provenance: 'demo' } : candidate);
       publish(next);
+      if (errorKind.current === 'validation') { errorKind.current = null; setError(null); }
       if (mode === 'demo') {
         try { localStorage.setItem(DEMO_KEY, JSON.stringify(next)); setError(null); } catch { setError('Browser storage is unavailable. Download a backup before leaving.'); }
       } else { dirty.current = true; replacing.current ||= replace; setPending(true); schedule(); }
       return true;
     } catch (problem) {
+      errorKind.current = 'validation'; setSaveFailed(false);
       const issues = problem && typeof problem === 'object' && 'issues' in problem ? (problem as { issues: { path: unknown[]; message: string }[] }).issues : [];
-      setError(issues.length ? issues.slice(0, 3).map(issue => issue.path.join('.') + ': ' + issue.message).join('; ') : 'Please check your entries. The workspace data is invalid.');
+      setError(issues.length ? issues.slice(0, 3).map(issue => issue.path.join('.') + ': ' + issue.message).join('; ') : problem instanceof Error ? problem.message : 'Please check your entries. The workspace data is invalid.');
       return false;
     }
   }, [mode, schedule]);
@@ -158,5 +164,5 @@ export default function useWorkspace(mode: Mode, userId?: string) {
     const next = seedWorkspace(true); publish(next);
     try { localStorage.setItem(DEMO_KEY, JSON.stringify(next)); setError(null); } catch { setError('Demo reset is on this screen only; browser storage is unavailable.'); }
   }, [mode]);
-  return { mode, state, setState, replaceState, loading, saving, error, conflict, revision, reload, resetDemo, hasPendingChanges, loadFailed, retrySave, resetWorkspace, restoreWorkspace };
+  return { mode, state, setState, replaceState, loading, saving, error, conflict, revision, reload, resetDemo, hasPendingChanges, loadFailed, sessionExpired, saveFailed, retrySave, resetWorkspace, restoreWorkspace };
 }
