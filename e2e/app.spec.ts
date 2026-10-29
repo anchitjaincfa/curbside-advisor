@@ -102,7 +102,11 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     await page.getByRole('button',{name:'Edit truck settings',exact:true}).click();
     modal=page.getByRole('dialog');
     await modal.getByLabel('Truck name',{exact:true}).fill('Durable test truck');
+    await modal.getByLabel('Your name',{exact:true}).fill('Test operator');
+    await modal.getByLabel('Cuisine',{exact:true}).fill('Tacos');
+    await modal.getByLabel('Home city',{exact:true}).fill('Oakland, CA');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await expect(page.locator('.truck-switcher')).toContainText('Durable test truck');
     // A successful commit with a lost response must reconcile without losing the edit.
@@ -117,6 +121,7 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     modal=page.getByRole('dialog');
     await modal.getByLabel('Truck name',{exact:true}).fill('Reconciled test truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await expect.poll(()=>dropResponse).toBe(false);
     await expect(page.getByText('Saved to cloud',{exact:true})).toBeVisible();
     await expect(page.locator('.truck-switcher')).toContainText('Reconciled test truck');
@@ -132,6 +137,7 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     modal=page.getByRole('dialog');
     await modal.getByLabel('Truck name',{exact:true}).fill('Pending conflict truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await expect(page.getByText('Saving paused to protect your work',{exact:true})).toBeVisible();
     const pendingDownload=page.waitForEvent('download');
     await page.getByRole('button',{name:'Download pending backup',exact:true}).click();
@@ -153,6 +159,7 @@ test('cloud account lifecycle, form focus, durable save and private data isolati
     modal=page.getByRole('dialog');
     await modal.getByLabel('Truck name',{exact:true}).fill('Expired-session pending truck');
     await modal.getByRole('button',{name:'Save truck settings',exact:true}).click();
+    await expect(modal).toHaveCount(0);
     await page.getByRole('button',{name:'Back up & sign in again',exact:true}).click();
     modal=page.getByRole('dialog');
     await modal.getByLabel('Email address',{exact:true}).fill(email);
