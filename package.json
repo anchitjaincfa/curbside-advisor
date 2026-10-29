@@ -1,0 +1,43 @@
+{
+  "name": "curbside-advisor",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24 <27"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4173",
+    "dev:api": "tsx scripts/api-dev.ts",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/domain",
+    "test:backend": "vitest run tests/backend",
+    "test:e2e": "playwright test",
+    "migrate": "tsx scripts/migrate.ts",
+    "preview": "vite preview --host 127.0.0.1 --port 4173"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7",
+    "better-auth": "1.7.14",
+    "pg": "8.23.1",
+    "lucide-react": "1.63.0"
+  },
+  "devDependencies": {
+    "vite": "8.3.5",
+    "@vitejs/plugin-react": "6.1.2",
+    "typescript": "7.0.2",
+    "tsx": "4.23.15",
+    "vitest": "5.0.5",
+    "@playwright/test": "1.64.1",
+    "@axe-core/playwright": "4.14.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/node": "26.6.6",
+    "@types/pg": "8.23.1",
+    "@vercel/node": "28.0.1"
+  }
+}
