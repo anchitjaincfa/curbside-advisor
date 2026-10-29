@@ -47,7 +47,8 @@ export function parseHistoryCSV(text: string, state: Workspace, now: Date = new 
   let parsed: string[][];
   try { parsed = readRows(text.replace(/^\uFEFF/, '')); } catch (error) { return { rows: [], errors: [error instanceof Error ? error.message : 'Invalid CSV.'] }; }
   if (!parsed.length) return { rows: [], errors: ['CSV is empty. Download the history template first.'] };
-  if (parsed[0].length !== 2 || parsed[0][0] !== formatMarker[0] || parsed[0][1] !== formatMarker[1]) return { rows: [], errors: ['Unsupported history CSV format. Download the version 1 template (#curbside-history,v1).'] };
+  if (parsed[0].length !== 3 || parsed[0][0] !== formatMarker[0] || parsed[0][1] !== formatMarker[1] || !['demo', 'owned'].includes(parsed[0][2])) return { rows: [], errors: ['Unsupported history CSV format or missing provenance. Download the version 1 template (#curbside-history,v1,owned).'] };
+  if (parsed[0][2] === 'demo' && state.provenance === 'owned') return { rows: [], errors: ['Demo history cannot be imported into an owned cloud workspace. Use your own service records.'] };
   if (parsed.length < 2) return { rows: [], errors: ['CSV is missing its column headers.'] };
   const header = parsed[1].map(h => h.trim());
   const duplicates = header.filter((h, i) => header.indexOf(h) !== i);
@@ -102,8 +103,9 @@ export function parseHistoryCSV(text: string, state: Workspace, now: Date = new 
   return { rows: errors.length ? [] : rows, errors };
 }
 
-export function exportHistoryCSV(logs: ServiceLog[]): string {
-  return formatMarker.join(',') + '\r\n' + fields.join(',') + '\r\n' + logs.map(log => fields.map(field => quote(log[field])).join(',')).join('\r\n') + (logs.length ? '\r\n' : '');
+export function exportHistoryCSV(logs: ServiceLog[], provenance?: Workspace['provenance']): string {
+  const source = provenance ?? (logs.some(log => /^(demo|sample|seed)-/.test(log.id)) ? 'demo' : 'owned');
+  return [...formatMarker, source].join(',') + '\r\n' + fields.join(',') + '\r\n' + logs.map(log => fields.map(field => quote(log[field])).join(',')).join('\r\n') + (logs.length ? '\r\n' : '');
 }
 
-export function historyCSVTemplate(): string { return formatMarker.join(',') + '\r\n' + fields.join(',') + '\r\n'; }
+export function historyCSVTemplate(): string { return [...formatMarker, 'owned'].join(',') + '\r\n' + fields.join(',') + '\r\n'; }

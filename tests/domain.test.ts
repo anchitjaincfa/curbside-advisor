@@ -12,6 +12,7 @@ beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now);
 afterAll(() => { vi.useRealTimers(); });
 function base(): Workspace {
   const s = seedWorkspace(true, now);
+  s.provenance = 'owned';
   s.logs = []; s.plans = []; s.events = []; s.partnerships = []; s.checklist = [];
   s.locations.forEach(l => { l.baseDemand = 100; });
   return s;
@@ -277,7 +278,7 @@ describe('review regressions: provenance, honest accuracy and strict imports', (
   it('versions the CSV format and round-trips leading control characters safely', () => {
     const s = base(), record = log('control-notes', date); record.notes = '\tordinary text\rnext line';
     const csv = exportHistoryCSV([record]);
-    expect(csv.startsWith('#curbside-history,v1\r\n')).toBe(true); expect(csv).toContain("'\tordinary");
+    expect(csv.startsWith('#curbside-history,v1,owned\r\n')).toBe(true); expect(csv).toContain("'\tordinary");
     expect(parseHistoryCSV(csv, s, now).rows).toEqual([record]);
     expect(parseHistoryCSV(csv.replace('#curbside-history,v1', '#curbside-history,v2'), s, now).errors.join()).toContain('Unsupported');
   });
@@ -290,5 +291,36 @@ describe('forecast output bounds', () => {
     const f = generateForecast(s, 'lakeside', date, undefined, { rainPercent: 0, demandMultiplier: 2, prepBufferPercent: 50 });
     expect(f.demand).toBeLessThanOrEqual(100_000); expect(f.high).toBeLessThanOrEqual(100_000);
     expect(f.stockShortfall).toBeLessThanOrEqual(100_000); expect(forecastSchema.safeParse(f).success).toBe(true);
+  });
+});
+
+describe('explicit workspace and transfer provenance', () => {
+  it('requires demo or owned provenance and gives blank real workspaces owned provenance', () => {
+    expect(seedWorkspace(true, now).provenance).toBe('demo');
+    expect(seedWorkspace(false, now).provenance).toBe('owned');
+    const missing: Record<string, unknown> = { ...base() }; delete missing.provenance;
+    expect(() => validateWorkspace(missing, now)).toThrow();
+    expect(() => validateWorkspace({ ...base(), provenance: 'unknown' }, now)).toThrow();
+  });
+  it('marks every demo forecast as sample even when no sample weather is supplied', () => {
+    const demo = seedWorkspace(true, now);
+    const forecast = generateForecast(demo, 'lakeside', date);
+    expect(forecast.sample).toBe(true); expect(forecast.inputSnapshot.provenance).toBe('demo');
+    expect(forecast.inputSnapshot.weather).toBeUndefined(); expect(forecastSchema.safeParse(forecast).success).toBe(true);
+    const owned = generateForecast(base(), 'lakeside', date);
+    expect(owned.sample).toBe(false); expect(owned.inputSnapshot.provenance).toBe('owned');
+  });
+  it('labels CSV source explicitly and rejects demo transfers into owned workspaces', () => {
+    const record = log('real-looking-id', date), owned = base(), demo = { ...base(), provenance: 'demo' as const };
+    const demoCSV = exportHistoryCSV([record], 'demo'), ownedCSV = exportHistoryCSV([record], 'owned');
+    expect(demoCSV.startsWith('#curbside-history,v1,demo\r\n')).toBe(true);
+    expect(ownedCSV.startsWith('#curbside-history,v1,owned\r\n')).toBe(true);
+    const blocked = parseHistoryCSV(demoCSV, owned, now);
+    expect(blocked.rows).toEqual([]); expect(blocked.errors.join()).toContain('Demo history cannot be imported');
+    expect(parseHistoryCSV(ownedCSV, owned, now).rows).toEqual([record]);
+    expect(parseHistoryCSV(demoCSV, demo, now).rows).toEqual([record]);
+    expect(parseHistoryCSV(ownedCSV, demo, now).rows).toEqual([record]);
+    expect(historyCSVTemplate().startsWith('#curbside-history,v1,owned\r\n')).toBe(true);
+    expect(parseHistoryCSV(ownedCSV.replace(',v1,owned', ',v1'), owned, now).errors.join()).toContain('missing provenance');
   });
 });

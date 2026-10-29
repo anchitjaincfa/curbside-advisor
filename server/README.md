@@ -28,3 +28,11 @@
 - PostgreSQL transactions claim idempotency once per owner/request UUID and atomically cap attempts at5/account/UTCday and100/global/UTCday. Failed or invalid provider calls count. Pending duplicates do not send; completed duplicates return their cached result.
 - Health reports aiDraft configured/lastSuccessAt/lastErrorClass metadata; capabilities.ai is true only while configured and a successful stored reply exists without a later provider failure. No API key/token, provider response body or PII is logged. No paid-plan/topup setup is performed.
 - Migration002 adds owner-cascaded request/owner-quota records and anonymous daily global usage/status. Account deletion retains only anonymous aggregate global counts.
+
+## Final AI review hardening
+- @vercel/oidc4.0.4 resolves the credential from current request context/token file each real attempt. Token-resolution failure fails closed; a separately supplied fake environment is accepted only in NODE_ENV=test.
+- AI finish_reason must be stop. Output blocks plural/inflected number words, monetary slang, noon/midnight, Markdown punctuation, backslash and Unicode formatting/bidi controls. Money words use word boundaries so ordinary recent/decent/central/accent prose remains valid.
+- Public health caches restricted AI service status for45seconds per instance and exposes only configured/lastSuccessAt/available, omitting internal billing/auth error classes.
+- Auth HTTP paths are explicitly allowlisted, blocking encoded/duplicated recovery/deletion route bypasses while internal password-confirmed library deletion remains enabled.
+- Account exports have a durable10-per-15-minute owner limit. Full export includes every retained snapshot/draft and never silently truncates. Very large archives may exceed Vercel's single-response limit; a paginated/object-storage export is a documented future requirement before high-volume archive use.
+- Top-level demo provenance is rejected by cloud PUT with an explicit error and cannot consume/replace real account records.

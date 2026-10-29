@@ -18,6 +18,7 @@ const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Use a 24-hour HH:
 const optionalClock = z.union([z.literal(''), clock]);
 const timestamp = z.string().max(60).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/, 'Timestamp must include a Z or explicit UTC offset.').refine(value => Number.isFinite(Date.parse(value)) && dateSchema.safeParse(value.slice(0, 10)).success, 'Enter a valid timestamp.');
 const optionalTimestamp = z.union([z.literal(''), timestamp]);
+const provenanceSchema = z.enum(['demo', 'owned']);
 const timeZone = z.string().min(1).max(100).refine(value => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }).format(); return true; } catch { return false; } }, 'Use a valid IANA timezone.');
 const url = z.string().max(1500).refine(value => {
   if (!value) return true;
@@ -86,7 +87,7 @@ export const scenarioSchema = z.object({
 
 const allocationSchema = z.object({ itemId: id, name: requiredText(), quantity: count, priceCents: cents, costCents: cents }).strict();
 const inputSchema = z.object({
-  truck: truckSchema, location: locationSchema, menu: z.array(menuItemSchema).max(200), events: z.array(eventSchema).max(500),
+  provenance: provenanceSchema, truck: truckSchema, location: locationSchema, menu: z.array(menuItemSchema).max(200), events: z.array(eventSchema).max(500),
   history: z.array(serviceLogSchema).max(100), weather: weatherSchema.optional(), scenario: scenarioSchema
 }).strict();
 
@@ -112,7 +113,7 @@ export const forecastSchema = z.object({
   if (f.inputSnapshot.history.some(l => l.date >= f.date || l.locationId !== f.locationId)) issue('inputSnapshot', 'History must belong to the forecast location and precede its date.');
   if (new Set(f.inputSnapshot.history.map(l => l.id)).size !== f.inputSnapshot.history.length) issue('inputSnapshot', 'Snapshot history identifiers must be unique.');
   if (f.inputHash !== forecastInputHash(f.date, f.inputSnapshot as ForecastInputs, f.modelVersion)) issue('inputHash', 'Diagnostic input fingerprint does not match the snapshot.');
-  if (f.sample !== (f.inputSnapshot.weather?.source === 'sample')) issue('sample', 'Sample status must agree with the weather snapshot.');
+  if (f.sample !== (f.inputSnapshot.provenance === 'demo' || f.inputSnapshot.weather?.source === 'sample')) issue('sample', 'Sample status must agree with snapshot provenance and weather.');
   if (f.weatherOverridden !== (f.inputSnapshot.scenario.rainPercent !== undefined)) issue('weatherOverridden', 'Scenario attribution must match the rain override.');
   const expectedWeatherSource = f.weatherOverridden ? 'manual' : f.inputSnapshot.weather?.source ?? 'unavailable';
   if (f.weatherSource !== expectedWeatherSource) issue('weatherSource', 'Weather source must agree with the applied source or scenario.');
@@ -131,7 +132,7 @@ const planSchema = z.object({ id, date: dateSchema, locationId: id, forecast: fo
 const checklistSchema = z.object({ id, date: dateSchema, text: requiredText(1000), done: z.boolean() }).strict();
 
 function createWorkspaceSchema(now?: Date) { return z.object({
-  schemaVersion: z.literal(1), truck: truckSchema, locations: z.array(locationSchema).max(100), menu: z.array(menuItemSchema).max(200),
+  schemaVersion: z.literal(1), provenance: provenanceSchema, truck: truckSchema, locations: z.array(locationSchema).max(100), menu: z.array(menuItemSchema).max(200),
   events: z.array(eventSchema).max(500), partnerships: z.array(partnershipSchema).max(500), logs: z.array(serviceLogSchema).max(5000),
   plans: z.array(planSchema).max(500), checklist: z.array(checklistSchema).max(1000), campaignDraft: text(10_000)
 }).strict().superRefine((state, ctx) => {

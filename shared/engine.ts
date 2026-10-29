@@ -151,10 +151,10 @@ export function generateForecast(state: Workspace, locationId: string, date: str
   if (!active.length) warnings.push('Add an active menu item with a positive mix weight before planning prep.');
   if (location.confirmedOn && dateNumber(date) - dateNumber(location.confirmedOn) > 90) warnings.push('Operator site verification is over 90 days old. Confirm access again.');
   if (eligible && profitCents <= 0) warnings.push('This service is projected to make a loss after the costs entered.');
-  const inputSnapshot = clone({ truck: state.truck, location, menu: state.menu, events: matchingEvents, history, ...(matchingWeather ? { weather: matchingWeather } : {}), scenario });
+  const inputSnapshot = clone({ provenance: state.provenance, truck: state.truck, location, menu: state.menu, events: matchingEvents, history, ...(matchingWeather ? { weather: matchingWeather } : {}), scenario });
   const inputHash = forecastInputHash(date, inputSnapshot);
   const generatedAt = new Date().toISOString();
-  const sample = matchingWeather?.source === 'sample';
+  const sample = state.provenance === 'demo' || matchingWeather?.source === 'sample';
   const weatherOverridden = scenario.rainPercent !== undefined;
   const startInstant = serviceStartInstant(date, state.truck.serviceStart, state.truck.timeZone);
   if (!sample && startInstant !== null && Date.parse(generatedAt) >= startInstant) warnings.push('Retrospective plan: generated after service began. Excluded from forecast accuracy.');

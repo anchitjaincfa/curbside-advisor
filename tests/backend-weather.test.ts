@@ -50,6 +50,16 @@ describe('fixed-host NWS weather', () => {
     const expired = await getWeather('l1', 37.8, -122.2, fetcher, now + 7 * 60 * 60 * 1000);
     expect(expired.source).toBe('unavailable');
   });
+  it('re-resolves points after a failed cached hourly endpoint', async () => {
+    const fetcher = provider();
+    await getWeather('l1', 37.8, -122.2, fetcher, now);
+    fetcher.mockRejectedValueOnce(new Error('old grid unavailable'));
+    await getWeather('l1', 37.8, -122.2, fetcher, now + 11 * 60 * 1000);
+    fetcher.mockResolvedValueOnce(json({ properties: { forecastHourly: 'https://api.weather.gov/gridpoints/MTR/86,105/forecast/hourly', gridId: 'MTR', gridX: 86, gridY: 105 } })).mockResolvedValueOnce(json(hourly()));
+    const refreshed = await getWeather('l1', 37.8, -122.2, fetcher, now + 12 * 60 * 1000);
+    expect(String(fetcher.mock.calls[3]?.[0])).toBe('https://api.weather.gov/points/37.8,-122.2');
+    expect(refreshed.grid).toBe('MTR/86/105');
+  });
   it('rejects oversized and malformed provider data', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { headers: { 'Content-Length': '4000000' } }));
     expect((await getWeather('l1', 37.8, -122.2, fetcher, now)).source).toBe('unavailable');

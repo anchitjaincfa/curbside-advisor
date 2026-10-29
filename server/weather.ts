@@ -111,6 +111,7 @@ export async function getWeather(
     cache.set(key, { snapshot: structuredClone(snapshot), savedAt: now, hourlyUrl });
     return snapshot;
   } catch {
+    if (prior) prior.hourlyUrl = ''; // Re-resolve /points after a failed hourly endpoint.
     if (prior && now - prior.savedAt <= MAX_STALE) return {
       ...structuredClone(prior.snapshot), locationId,
       error: 'Live weather refresh failed. Showing a cached NWS forecast; check its fetched and issue times.',

@@ -106,6 +106,10 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     bad.workspace.truck.capacity = -5;
     expect((await request('/api/workspace', 'PUT', bad, a)).status).toBe(400);
     expect((await workspace()).revision).toBe(current.revision);
+    const demo = await request('/api/workspace', 'PUT', { workspace: seedWorkspace(true), revision: current.revision }, a);
+    expect(demo.status).toBe(400);
+    expect((await demo.json()).error).toContain('Sample workspace');
+    expect((await workspace()).revision).toBe(current.revision);
     expect((await request('/api/workspace/reset', 'POST', { revision: current.revision, confirmation: 'oops' }, a)).status).toBe(400);
     expect((await request('/api/workspace', 'PUT', { ...current, replace: true }, a)).status).toBe(400);
   });
@@ -125,7 +129,7 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     expect(chunked).toBe(413);
   });
   it('keeps forecast IDs immutable across removal, reset and replacement', async () => {
-    const sample = seedWorkspace(true);
+    const sample = Object.assign(seedWorkspace(true), { provenance: 'owned' as const });
     const date = getLocalDate(sample.truck.timeZone);
     const forecast = generateForecast(sample, sample.locations[0]!.id, date);
     sample.logs.forEach((log) => { log.forecastId = ''; });
@@ -186,7 +190,7 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     expect((await workspace(b)).revision).toBe(current.revision);
   });
   it('deletes only the signed-in account with cascades and invalidates sessions', async () => {
-    expect((await request('/api/auth/delete-user', 'POST', {}, b)).status).toBe(404);
+    for (const path of ['/api/auth/delete-user', '/api/auth/%64elete-user', '/api/auth/delete-user%2F', '/api/auth//delete-user', '/api/auth/request-password-reset']) expect((await request(path, 'POST', {}, b)).status).toBe(404);
     expect((await request('/api/account', 'DELETE', { confirmation: 'DELETE' }, b)).status).toBe(400);
     expect((await request('/api/account', 'DELETE', { confirmation: 'DELETE', password: 'Incorrect-delete-password!' }, b)).status).toBe(400);
     const oldCookie = b;
@@ -195,7 +199,7 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     const deleted = await request('/api/account', 'DELETE', { confirmation: 'DELETE', password }, b);
     expect(deleted.status, await deleted.clone().text()).toBe(200);
     expect((await request('/api/workspace', 'GET', undefined, oldCookie)).status).toBe(401);
-    for (const table of ['curbside_workspace', 'curbside_forecast_snapshot', 'curbside_request_limit']) {
+    for (const table of ['curbside_workspace', 'curbside_forecast_snapshot', 'curbside_request_limit', 'curbside_ai_request', 'curbside_ai_owner_daily']) {
       const result = await getPool().query('SELECT count(*) AS count FROM ' + table + ' WHERE owner_id = $1', [ownerB]);
       expect(Number(result.rows[0].count)).toBe(0);
     }

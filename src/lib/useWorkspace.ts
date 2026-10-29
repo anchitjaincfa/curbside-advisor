@@ -8,7 +8,7 @@ const DEMO_KEY = 'curbside:demo:v1';
 type Mode = 'demo' | 'cloud';
 type Update = Workspace | ((state: Workspace) => Workspace);
 function initialDemo(): Workspace {
-  try { const raw = localStorage.getItem(DEMO_KEY); if (raw) return validateWorkspace(JSON.parse(raw)); } catch { /* Invalid sample cache can be replaced with a clearly labeled sample. */ }
+  try { const raw = localStorage.getItem(DEMO_KEY); if (raw) return validateWorkspace({ ...JSON.parse(raw), provenance: 'demo' }); } catch { /* Invalid sample cache can be replaced with a clearly labeled sample. */ }
   return seedWorkspace(true);
 }
 export default function useWorkspace(mode: Mode, userId?: string) {
@@ -116,16 +116,19 @@ export default function useWorkspace(mode: Mode, userId?: string) {
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, []);
   const update = useCallback((value: Update, replace: boolean) => {
-    if (mode === 'cloud' && (!loaded.current || blocked.current)) { setError(blocked.current ? 'Saving is paused. Download your pending backup, then reload the cloud version.' : 'Wait for the cloud workspace to load before editing.'); return; }
+    if (mode === 'cloud' && (!loaded.current || blocked.current)) { setError(blocked.current ? 'Saving is paused. Download your pending backup, then reload the cloud version.' : 'Wait for the cloud workspace to load before editing.'); return false; }
     try {
-      const next = validateWorkspace(typeof value === 'function' ? value(stateRef.current) : value);
+      const candidate = typeof value === 'function' ? value(stateRef.current) : value;
+      const next = validateWorkspace(mode === 'demo' ? { ...candidate, provenance: 'demo' } : candidate);
       publish(next);
       if (mode === 'demo') {
         try { localStorage.setItem(DEMO_KEY, JSON.stringify(next)); setError(null); } catch { setError('Browser storage is unavailable. Download a backup before leaving.'); }
       } else { dirty.current = true; replacing.current ||= replace; setPending(true); schedule(); }
+      return true;
     } catch (problem) {
       const issues = problem && typeof problem === 'object' && 'issues' in problem ? (problem as { issues: { path: unknown[]; message: string }[] }).issues : [];
       setError(issues.length ? issues.slice(0, 3).map(issue => issue.path.join('.') + ': ' + issue.message).join('; ') : 'Please check your entries. The workspace data is invalid.');
+      return false;
     }
   }, [mode, schedule]);
   const setState = useCallback((value: Update) => update(value, false), [update]);
