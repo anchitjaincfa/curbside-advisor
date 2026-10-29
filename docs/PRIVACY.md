@@ -1,0 +1,6 @@
+# Data and privacy
+Curbside's demo is illustrative and stored only in this browser. Opening the demo does not contact account APIs or external weather services. Use sample records, not personal information, in the public demo.
+An account stores truck settings, venues, contacts/partnership notes, menu and stock, events, actual sales/waste, saved forecast inputs and checklists in dedicated PostgreSQL. Each workspace is scoped to the signed-in account. Passwords and sessions are managed by Better Auth and never included in exports.
+Weather requests contain location coordinates sent through the app to the US National Weather Service. Do not enter more third-party contact information than needed; it is included in your operational export and deleted with your account.
+There is no advertising or third-party analytics. Hosting/auth providers may maintain infrastructure logs. Application errors do not intentionally include passwords, session tokens, SQL text, or CRM contact values.
+You can download the workspace as JSON/CSV and delete the account from Settings. Email verification and forgotten-password recovery are not configured; this is disclosed before signup. Signed-in password change is available.
