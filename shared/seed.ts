@@ -22,19 +22,19 @@ export function seedWorkspace(demo = false, now: Date = new Date()): Workspace {
     { ...makeLocation('civic', 'Civic Center Plaza', 'Downtown Oakland, CA · sample prospect', 37.8051, -122.272, 'event', 165, 5000, false), permitStatus: 'pending', confirmedOn: '', permitExpiresOn: '', notes: 'Sample prospect; do not operate before confirming access and permits.' }
   ];
   state.menu = [
-    { id: 'carnitas', name: 'Slow-cooked carnitas', priceCents: 1400, costCents: 390, mixPercent: 45, stock: 85, active: true },
-    { id: 'mushroom', name: 'Crispy mushroom', priceCents: 1300, costCents: 330, mixPercent: 35, stock: 70, active: true },
-    { id: 'chicken', name: 'Citrus chicken', priceCents: 1350, costCents: 360, mixPercent: 20, stock: 50, active: true }
+    { id: 'demo-carnitas', name: 'Slow-cooked carnitas', priceCents: 1400, costCents: 390, mixPercent: 45, stock: 85, active: true },
+    { id: 'demo-mushroom', name: 'Crispy mushroom', priceCents: 1300, costCents: 330, mixPercent: 35, stock: 70, active: true },
+    { id: 'demo-chicken', name: 'Citrus chicken', priceCents: 1350, costCents: 360, mixPercent: 20, stock: 50, active: true }
   ];
   state.events = [
-    { id: 'market-today', name: 'Lakeside lunchtime market', date, locationId: 'lakeside', startTime: '11:00', endTime: '15:00', attendance: 600, upliftPercent: 22, sourceUrl: 'https://example.com/demo/lakeside-market', confirmed: true, notes: 'Entirely illustrative event and attendance assumption.' },
-    { id: 'brewery-friday', name: 'Makers & music afternoon', date: addDays(date, 2), locationId: 'brewery', startTime: '12:00', endTime: '18:00', attendance: 350, upliftPercent: 18, sourceUrl: 'https://example.com/demo/makers-market', confirmed: true, notes: 'Sample partnership event; uplift is an assumption, not measured.' },
-    { id: 'civic-next', name: 'Community lunch pop-up', date: addDays(date, 4), locationId: 'civic', startTime: '11:00', endTime: '14:00', attendance: 800, upliftPercent: 35, sourceUrl: '', confirmed: false, notes: 'Prospect only. Excluded from the forecast until confirmed.' }
+    { id: 'demo-market-today', name: 'Lakeside lunchtime market', date, locationId: 'lakeside', startTime: '11:00', endTime: '15:00', attendance: 600, upliftPercent: 22, sourceUrl: 'https://example.com/demo/lakeside-market', confirmed: true, notes: 'Entirely illustrative event and attendance assumption.' },
+    { id: 'demo-brewery-friday', name: 'Makers & music afternoon', date: addDays(date, 2), locationId: 'brewery', startTime: '12:00', endTime: '18:00', attendance: 350, upliftPercent: 18, sourceUrl: 'https://example.com/demo/makers-market', confirmed: true, notes: 'Sample partnership event; uplift is an assumption, not measured.' },
+    { id: 'demo-civic-next', name: 'Community lunch pop-up', date: addDays(date, 4), locationId: 'civic', startTime: '11:00', endTime: '14:00', attendance: 800, upliftPercent: 35, sourceUrl: '', confirmed: false, notes: 'Prospect only. Excluded from the forecast until confirmed.' }
   ];
   state.partnerships = [
-    { id: 'partner-market', venue: 'Lakeside Market Collective', contact: 'Sample market coordinator', stage: 'confirmed', locationId: 'lakeside', nextAction: 'Confirm covered bay for next week', nextDate: addDays(date, 1), terms: '$35 daily site fee; illustrative terms.' },
-    { id: 'partner-brewery', venue: 'West Oakland Brewing', contact: 'Sample taproom manager', stage: 'contacted', locationId: 'brewery', nextAction: 'Review a recurring Friday lunch', nextDate: addDays(date, 2), terms: 'Proposed $15 site fee; no outreach has been sent.' },
-    { id: 'partner-office', venue: 'Mission Bay workspaces', contact: 'Sample community team', stage: 'prospect', locationId: 'mission', nextAction: 'Draft a lunch partnership proposal', nextDate: addDays(date, 3), terms: 'Potential weekday anchor venue; sample lead.' }
+    { id: 'demo-partner-market', venue: 'Lakeside Market Collective', contact: 'Sample market coordinator', stage: 'confirmed', locationId: 'lakeside', nextAction: 'Confirm covered bay for next week', nextDate: addDays(date, 1), terms: '$35 daily site fee; illustrative terms.' },
+    { id: 'demo-partner-brewery', venue: 'West Oakland Brewing', contact: 'Sample taproom manager', stage: 'contacted', locationId: 'brewery', nextAction: 'Review a recurring Friday lunch', nextDate: addDays(date, 2), terms: 'Proposed $15 site fee; no outreach has been sent.' },
+    { id: 'demo-partner-office', venue: 'Mission Bay workspaces', contact: 'Sample community team', stage: 'prospect', locationId: 'mission', nextAction: 'Draft a lunch partnership proposal', nextDate: addDays(date, 3), terms: 'Potential weekday anchor venue; sample lead.' }
   ];
   const eligibleIds = ['lakeside', 'spark', 'mission', 'brewery'];
   for (let i = 42; i >= 1; i--) {
@@ -47,7 +47,7 @@ export function seedWorkspace(demo = false, now: Date = new Date()): Workspace {
     const waste = soldOut ? 0 : 6 + i % 9;
     const prepped = sold + comped + waste;
     state.logs.push({
-      id: 'log-' + serviceDate, date: serviceDate, locationId, prepped, sold, comped, waste,
+      id: 'demo-log-' + serviceDate, date: serviceDate, locationId, prepped, sold, comped, waste,
       revenueCents: sold * 1355, foodCostCents: prepped * 364, laborCents: 8800,
       feesCents: Math.round(sold * 1355 * 0.029) + sold * 30 + state.locations.find(l => l.id === locationId)!.feeCents,
       otherCents: 5200, soldOut, soldOutTime: soldOut ? '13:15' : '', forecastId: '',
@@ -61,15 +61,15 @@ export function seedWorkspace(demo = false, now: Date = new Date()): Workspace {
     const forecast = generateForecast(pastState, log.locationId, log.date, sampleWeather(pastState, log.date)[log.locationId]);
     forecast.id = 'sample-fc-' + log.date + '-' + log.locationId;
     forecast.generatedAt = log.date + 'T13:00:00.000Z';
-    state.plans.push({ id: 'plan-' + log.date, date: log.date, locationId: log.locationId, forecast, status: 'completed' });
+    state.plans.push({ id: 'demo-plan-' + log.date, date: log.date, locationId: log.locationId, forecast, status: 'completed' });
     log.forecastId = forecast.id;
   }
   state.checklist = [
-    { id: 'check-permit', date, text: 'Confirm today’s site access and permit', done: true },
-    { id: 'check-stock', date, text: 'Count menu stock before the first batch', done: true },
-    { id: 'check-weather', date, text: 'Check the hourly rain window', done: false },
-    { id: 'check-pack', date, text: 'Pack canopy, utensils and payment terminal', done: false },
-    { id: 'check-actuals', date, text: 'Log sales and waste after service', done: false }
+    { id: 'demo-check-permit', date, text: 'Confirm today’s site access and permit', done: true },
+    { id: 'demo-check-stock', date, text: 'Count menu stock before the first batch', done: true },
+    { id: 'demo-check-weather', date, text: 'Check the hourly rain window', done: false },
+    { id: 'demo-check-pack', date, text: 'Pack canopy, utensils and payment terminal', done: false },
+    { id: 'demo-check-actuals', date, text: 'Log sales and waste after service', done: false }
   ];
   state.campaignDraft = 'Lunch is on at Lakeside! Fresh California tacos from 11–2. Stop by for slow-cooked carnitas, crispy mushroom and citrus chicken. Draft only — confirm your location before sharing.';
   return state;
