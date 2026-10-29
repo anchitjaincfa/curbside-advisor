@@ -178,14 +178,14 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
   it('bounds the append-only archive under the owner write lock', async () => {
     await getPool().query("INSERT INTO curbside_forecast_snapshot(owner_id, forecast_id, document) SELECT $1, 'cap-' || n::text, '{}'::jsonb FROM generate_series(1,2000) AS n", [ownerB]);
     const current = await workspace(b);
-    const sample = seedWorkspace(true);
+    const sample = Object.assign(seedWorkspace(true), { provenance: 'owned' as const });
     const date = getLocalDate(sample.truck.timeZone);
     const forecast = generateForecast(sample, sample.locations[0]!.id, date);
     sample.logs.forEach((log) => { log.forecastId = ''; });
     sample.plans = [{ id: 'cap-plan', date, locationId: forecast.locationId, forecast, status: 'planned' }];
     validateWorkspace(sample);
     const response = await request('/api/workspace', 'PUT', { workspace: sample, revision: current.revision }, b);
-    expect(response.status).toBe(413);
+    expect(response.status, await response.clone().text()).toBe(413);
     expect((await response.json()).code).toBe('SNAPSHOT_LIMIT');
     expect((await workspace(b)).revision).toBe(current.revision);
   });
