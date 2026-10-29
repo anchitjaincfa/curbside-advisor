@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addDays, allocatePrep, analyze, buildBrief, eligibility, generateForecast, getLocalDate, rankLocations, serviceProfit } from '../shared/engine.js';
 import { seedWorkspace, sampleWeather } from '../shared/seed.js';
-import { validateWorkspace } from '../shared/schema.js';
+import { forecastSchema, validateWorkspace, weatherSchema } from '../shared/schema.js';
+import { forecastInputHash, gradeableForecast, serviceStartInstant } from '../shared/model.js';
 import { exportHistoryCSV, historyCSVTemplate, parseHistoryCSV } from '../shared/csv.js';
 import type { ServiceLog, WeatherSnapshot, Workspace } from '../shared/types.js';
 
 const now = new Date('2026-10-28T16:00:00Z');
 const date = '2026-10-28';
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now); });
+afterAll(() => { vi.useRealTimers(); });
 function base(): Workspace {
   const s = seedWorkspace(true, now);
   s.logs = []; s.plans = []; s.events = []; s.partnerships = []; s.checklist = [];
@@ -168,6 +171,7 @@ describe('closed-loop analytics and CSV safety', () => {
     const s = base();
     for (let i = 1; i <= 7; i++) {
       const serviceDate = addDays(date, -i), f = generateForecast({ ...s, logs: [] }, 'lakeside', serviceDate);
+      f.generatedAt = serviceDate + 'T16:00:00Z';
       s.plans.push({ id: 'p' + i, date: serviceDate, locationId: 'lakeside', forecast: f, status: 'completed' });
       const actual = log('x' + i, serviceDate, 'lakeside', i <= 5 ? 90 : i === 6 ? 80 : 70);
       actual.forecastId = f.id;
@@ -201,5 +205,80 @@ describe('closed-loop analytics and CSV safety', () => {
   it('rejects unclosed quotes and malicious extra headers', () => {
     expect(parseHistoryCSV('id,date\n"unterminated', base()).errors.join()).toContain('Unclosed');
     expect(parseHistoryCSV(historyCSVTemplate().trim() + ',ownerId\n', base()).errors.join()).toContain('Unknown headers');
+  });
+});
+
+describe('review regressions: provenance, honest accuracy and strict imports', () => {
+  it('never grades illustrative samples or retrospective plans', () => {
+    const sample = seedWorkspace(true, now), a = analyze(sample);
+    expect(a.wape).toBeNull(); expect(a.observedWape).toBeNull(); expect(a.sampleExcluded).toBe(8);
+    const s = base(), f = generateForecast(s, 'lakeside', addDays(date, -1));
+    expect(f.sample).toBe(false); expect(gradeableForecast(f)).toBe(false);
+    expect(f.warnings.join()).toContain('Retrospective plan');
+  });
+  it('excludes post-service weather and uses timezone-aware pre-service cutoff across DST', () => {
+    expect(serviceStartInstant('2026-11-01', '11:00', 'America/Los_Angeles')).toBe(Date.parse('2026-11-01T19:00:00Z'));
+    const s = base(), f = generateForecast(s, 'lakeside', date);
+    f.generatedAt = date + 'T17:59:59Z'; expect(gradeableForecast(f)).toBe(true);
+    f.generatedAt = date + 'T18:00:00Z'; expect(gradeableForecast(f)).toBe(false);
+    const weather: WeatherSnapshot = { locationId: 'lakeside', source: 'manual', fetchedAt: date + 'T19:00:00Z', generatedAt: date + 'T17:00:00Z', periods: [] };
+    const retrospective = generateForecast(s, 'lakeside', date, weather);
+    expect(gradeableForecast(retrospective)).toBe(false);
+    expect(retrospective.warnings.join()).toContain('Retrospective weather');
+  });
+  it('keeps manual rain scenarios broadly uncertain and attributes the brief correctly', () => {
+    const s = base();
+    for (let i = 1; i <= 8; i++) s.logs.push(log('past-' + i, addDays(date, -i)));
+    const f = generateForecast(s, 'lakeside', date, undefined, { rainPercent: 25 });
+    expect(f.weatherOverridden).toBe(true); expect(f.weatherSource).toBe('manual');
+    expect(f.low).toBe(Math.floor(f.demand * 0.55)); expect(f.high).toBe(Math.ceil(f.demand * 1.45));
+    expect(buildBrief(s, f)).toContain('manual rain scenario'); expect(buildBrief(s, f)).not.toContain('Weather is unknown');
+  });
+  it('rejects overlapping periods rather than double-counting hourly coverage', () => {
+    const weather = sampleWeather(base(), date).lakeside;
+    weather.periods.push({ ...weather.periods[0] });
+    expect(weatherSchema.safeParse(weather).success).toBe(false);
+    const f = generateForecast(base(), 'lakeside', date, weather);
+    expect(f.factors.find(factor => factor.label === 'Weather')!.value).toBe('Unknown');
+    expect(f.warnings.join()).toContain('overlap');
+  });
+  it('requires explicit timestamp offsets and a supported model with matching diagnostic fingerprint', () => {
+    const s = base(), f = generateForecast(s, 'lakeside', date);
+    expect(f.inputHash).toBe(forecastInputHash(f.date, f.inputSnapshot));
+    expect(forecastSchema.safeParse({ ...f, modelVersion: 'imaginary-model' }).success).toBe(false);
+    expect(forecastSchema.safeParse({ ...f, inputHash: 'bad-hash' }).success).toBe(false);
+    expect(forecastSchema.safeParse({ ...f, generatedAt: '2026-10-28T16:00:00' }).success).toBe(false);
+    expect(forecastSchema.safeParse({ ...f, sample: true }).success).toBe(false);
+    expect(forecastSchema.safeParse(f).success).toBe(true);
+  });
+  it('keeps zero demand as zero and rejects snapshot history from another location', () => {
+    const s = base(); s.locations[0].baseDemand = 0;
+    const f = generateForecast(s, 'lakeside', date);
+    expect(f.baselineDemand).toBe(0); expect(f.demand).toBe(0); expect(f.high).toBe(0);
+    const invalid = structuredClone(f); invalid.inputSnapshot.history = [log('wrong-site', addDays(date, -1), 'spark')];
+    invalid.inputHash = forecastInputHash(invalid.date, invalid.inputSnapshot);
+    expect(forecastSchema.safeParse(invalid).success).toBe(false);
+  });
+  it('rejects future actuals using the truck local date and enforces service uniqueness', () => {
+    const s = base(), future = log('future-actual', addDays(date, 1));
+    expect(() => validateWorkspace({ ...s, logs: [future] }, now)).toThrow();
+    expect(parseHistoryCSV(exportHistoryCSV([future]), s, now).rows).toEqual([]);
+    const first = log('first', date), duplicate = { ...first, id: 'second', sold: 79, prepped: 89 };
+    expect(() => validateWorkspace({ ...s, logs: [first, duplicate] }, now)).toThrow();
+    expect(parseHistoryCSV(exportHistoryCSV([first, duplicate]), s, now).rows).toEqual([]);
+  });
+  it('returns no valid rows when any CSV row is invalid, and caps the error report at 100', () => {
+    const s = base(), valid = log('valid', date), bad = { ...log('bad', addDays(date, -1)), prepped: -1 };
+    expect(parseHistoryCSV(exportHistoryCSV([valid, bad]), s, now).rows).toEqual([]);
+    const badRow = exportHistoryCSV([bad]).split('\r\n')[2];
+    const many = parseHistoryCSV(historyCSVTemplate() + Array.from({ length: 150 }, () => badRow).join('\r\n'), s, now);
+    expect(many.errors.length).toBeLessThanOrEqual(100); expect(many.rows).toEqual([]);
+  });
+  it('versions the CSV format and round-trips leading control characters safely', () => {
+    const s = base(), record = log('control-notes', date); record.notes = '\tordinary text\rnext line';
+    const csv = exportHistoryCSV([record]);
+    expect(csv.startsWith('#curbside-history,v1\r\n')).toBe(true); expect(csv).toContain("'\tordinary");
+    expect(parseHistoryCSV(csv, s, now).rows).toEqual([record]);
+    expect(parseHistoryCSV(csv.replace('#curbside-history,v1', '#curbside-history,v2'), s, now).errors.join()).toContain('Unsupported');
   });
 });

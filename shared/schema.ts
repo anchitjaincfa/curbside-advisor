@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Workspace } from './types.js';
+import type { ForecastInputs, Workspace } from './types.js';
+import { forecastInputHash, localDateAt, MODEL_VERSION } from './model.js';
 
 const text = (max = 500) => z.string().max(max);
 const requiredText = (max = 160) => z.string().trim().min(1).max(max);
@@ -15,7 +16,7 @@ export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value =
 const optionalDate = z.union([z.literal(''), dateSchema]);
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Use a 24-hour HH:MM time.');
 const optionalClock = z.union([z.literal(''), clock]);
-const timestamp = z.string().max(60).refine(value => value.length > 0 && Number.isFinite(Date.parse(value)), 'Enter a valid timestamp.');
+const timestamp = z.string().max(60).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/, 'Timestamp must include a Z or explicit UTC offset.').refine(value => Number.isFinite(Date.parse(value)) && dateSchema.safeParse(value.slice(0, 10)).success, 'Enter a valid timestamp.');
 const optionalTimestamp = z.union([z.literal(''), timestamp]);
 const timeZone = z.string().min(1).max(100).refine(value => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }).format(); return true; } catch { return false; } }, 'Use a valid IANA timezone.');
 const url = z.string().max(1500).refine(value => {
@@ -73,7 +74,11 @@ const periodSchema = z.object({
 export const weatherSchema = z.object({
   locationId: id, source: z.enum(['sample', 'nws', 'manual', 'unavailable']), fetchedAt: optionalTimestamp,
   generatedAt: optionalTimestamp, periods: z.array(periodSchema).max(400), error: text(2000).optional(), grid: text(200).optional()
-}).strict();
+}).strict().superRefine((weather, ctx) => {
+  if (weather.source !== 'unavailable' && (!weather.fetchedAt || !weather.generatedAt)) ctx.addIssue({ code: 'custom', path: ['fetchedAt'], message: 'Usable weather requires explicit fetched and generated timestamps.' });
+  const periods = [...weather.periods].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  if (periods.some((period, i) => i > 0 && Date.parse(period.start) < Date.parse(periods[i - 1].end))) ctx.addIssue({ code: 'custom', path: ['periods'], message: 'Weather periods must not overlap.' });
+});
 export const scenarioSchema = z.object({
   rainPercent: z.number().min(0).max(100).optional(), demandMultiplier: z.number().min(0.25).max(2).optional(),
   prepBufferPercent: z.number().min(-30).max(50).optional()
@@ -86,7 +91,7 @@ const inputSchema = z.object({
 }).strict();
 
 export const forecastSchema = z.object({
-  id, modelVersion: requiredText(100), date: dateSchema, locationId: id, locationName: requiredText(), generatedAt: timestamp, inputHash: requiredText(160),
+  id, modelVersion: z.literal(MODEL_VERSION), date: dateSchema, locationId: id, locationName: requiredText(), generatedAt: timestamp, inputHash: requiredText(160),
   eligible: z.boolean(), reasons: z.array(text(2000)).max(50), warnings: z.array(text(3000)).max(100),
   baselineDemand: count, weatherFactor: z.number().min(0).max(2), eventFactor: z.number().min(1).max(2),
   demand: count, low: count, high: count, prep: count.max(10_000), stockShortfall: count,
@@ -94,6 +99,7 @@ export const forecastSchema = z.object({
   venueFeeCents: forecastCents, fixedCents: forecastCents, profitCents: signedCents, breakEven: forecastCents.nullable(),
   confidence: z.enum(['prior', 'history']), historyCount: count, allocations: z.array(allocationSchema).max(200),
   weatherSource: z.enum(['sample', 'nws', 'manual', 'unavailable']), weatherFetchedAt: optionalTimestamp,
+  sample: z.boolean(), weatherOverridden: z.boolean(),
   factors: z.array(z.object({ label: text(200), value: text(500), detail: text(3000) }).strict()).max(100),
   inputSnapshot: inputSchema
 }).strict().superRefine((f, ctx) => {
@@ -103,7 +109,13 @@ export const forecastSchema = z.object({
   if (f.profitCents !== f.revenueCents - f.foodCostCents - f.processingCents - f.laborCents - f.travelCents - f.venueFeeCents - f.fixedCents) issue('profitCents', 'Contribution must match the cost breakdown.');
   if (f.inputSnapshot.location.id !== f.locationId) issue('locationId', 'Snapshot location does not match.');
   if (f.inputSnapshot.weather && f.inputSnapshot.weather.locationId !== f.locationId) issue('inputSnapshot', 'Snapshot weather belongs to another location.');
-  if (f.inputSnapshot.history.some(l => l.date >= f.date)) issue('inputSnapshot', 'History may only contain services before the forecast date.');
+  if (f.inputSnapshot.history.some(l => l.date >= f.date || l.locationId !== f.locationId)) issue('inputSnapshot', 'History must belong to the forecast location and precede its date.');
+  if (new Set(f.inputSnapshot.history.map(l => l.id)).size !== f.inputSnapshot.history.length) issue('inputSnapshot', 'Snapshot history identifiers must be unique.');
+  if (f.inputHash !== forecastInputHash(f.date, f.inputSnapshot as ForecastInputs, f.modelVersion)) issue('inputHash', 'Diagnostic input fingerprint does not match the snapshot.');
+  if (f.sample !== (f.inputSnapshot.weather?.source === 'sample')) issue('sample', 'Sample status must agree with the weather snapshot.');
+  if (f.weatherOverridden !== (f.inputSnapshot.scenario.rainPercent !== undefined)) issue('weatherOverridden', 'Scenario attribution must match the rain override.');
+  const expectedWeatherSource = f.weatherOverridden ? 'manual' : f.inputSnapshot.weather?.source ?? 'unavailable';
+  if (f.weatherSource !== expectedWeatherSource) issue('weatherSource', 'Weather source must agree with the applied source or scenario.');
   if (f.confidence === 'history' && f.historyCount < 8) issue('historyCount', 'History forecasts need at least 8 comparable services.');
   if (f.eligible === (f.reasons.length > 0)) issue('reasons', 'Eligibility must agree with the rejection reasons.');
   if (f.prep > f.inputSnapshot.truck.capacity) issue('prep', 'Prep exceeds snapshot truck capacity.');
@@ -118,7 +130,7 @@ export const forecastSchema = z.object({
 const planSchema = z.object({ id, date: dateSchema, locationId: id, forecast: forecastSchema, status: z.enum(['planned', 'completed']) }).strict();
 const checklistSchema = z.object({ id, date: dateSchema, text: requiredText(1000), done: z.boolean() }).strict();
 
-export const workspaceSchema = z.object({
+function createWorkspaceSchema(now?: Date) { return z.object({
   schemaVersion: z.literal(1), truck: truckSchema, locations: z.array(locationSchema).max(100), menu: z.array(menuItemSchema).max(200),
   events: z.array(eventSchema).max(500), partnerships: z.array(partnershipSchema).max(500), logs: z.array(serviceLogSchema).max(5000),
   plans: z.array(planSchema).max(500), checklist: z.array(checklistSchema).max(1000), campaignDraft: text(10_000)
@@ -139,13 +151,22 @@ export const workspaceSchema = z.object({
     forecastIds.add(plan.forecast.id);
     if (plan.date !== plan.forecast.date || plan.locationId !== plan.forecast.locationId) issue(['plans', i], 'Plan and forecast date/location must agree.');
   });
+  const serviceKeys = new Set<string>(), linkedForecastIds = new Set<string>();
+  const today = localDateAt(state.truck.timeZone, now ?? new Date());
   state.logs.forEach((log, i) => {
+    const serviceKey = log.date + '|' + log.locationId;
+    if (serviceKeys.has(serviceKey)) issue(['logs', i], 'Only one service record per date and location is supported.');
+    serviceKeys.add(serviceKey);
+    if (log.date > today) issue(['logs', i, 'date'], 'Actual service records cannot be in the future for the truck timezone.');
     if (!log.forecastId) return;
+    if (linkedForecastIds.has(log.forecastId)) issue(['logs', i, 'forecastId'], 'A forecast may be linked to only one actual service.');
+    linkedForecastIds.add(log.forecastId);
     const forecast = forecasts.get(log.forecastId);
     if (!forecast || forecast.date !== log.date || forecast.locationId !== log.locationId) issue(['logs', i, 'forecastId'], 'Linked forecast must exist and match the service date and site.');
   });
-});
+}); }
 
-export function validateWorkspace(input: unknown): Workspace {
-  return workspaceSchema.parse(input) as Workspace;
+export const workspaceSchema = createWorkspaceSchema();
+export function validateWorkspace(input: unknown, now?: Date): Workspace {
+  return (now ? createWorkspaceSchema(now) : workspaceSchema).parse(input) as Workspace;
 }

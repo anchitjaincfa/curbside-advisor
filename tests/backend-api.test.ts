@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, request as nodeRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Workspace, WorkspaceResponse } from '../shared/types.js';
@@ -41,6 +41,8 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
     process.env.APP_ORIGIN = origin;
     await migrate();
+    // This suite only targets an ephemeral/local database. Reset shared IP counters for reruns.
+    await getPool().query('TRUNCATE TABLE "rateLimit"');
     for (const email of [emailA, emailB]) {
       const response = await request('/api/auth/sign-up/email', 'POST', { name: email === emailA ? 'Owner A' : 'Owner B', email, password });
       expect(response.status, await response.clone().text()).toBe(200);
@@ -67,6 +69,7 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
   it('isolates all owner-facing routes and rejects client owner IDs', async () => {
     const initial = await workspace();
     initial.workspace.truck.name = 'A confidential truck';
+    initial.workspace.locations.push({ ...seedWorkspace(true).locations[0]!, id: 'owner-a-only' });
     const saved = await request('/api/workspace', 'PUT', initial, a);
     expect(saved.status, await saved.clone().text()).toBe(200);
     const other = await workspace(b);
@@ -74,7 +77,9 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     const exported = await (await request('/api/account/export', 'GET', undefined, b)).json() as Workspace;
     expect(exported.truck.name).not.toBe('A confidential truck');
     expect((await request('/api/workspace', 'PUT', { ...other, ownerId: ownerA }, b)).status).toBe(400);
-    expect((await request('/api/weather?locationId=owner-a-only&lat=37.8&lon=-122.2', 'GET', undefined, b)).status).toBe(404);
+    const ownLocation = (await workspace()).workspace.locations.find((location) => location.id === 'owner-a-only')!;
+    expect(ownLocation).toBeDefined();
+    expect((await request('/api/weather?locationId=owner-a-only&lat=' + ownLocation.lat + '&lon=' + ownLocation.lon, 'GET', undefined, b)).status).toBe(404);
   });
   it('detects concurrent writes, preserves pending edits, and restores the previous revision', async () => {
     const current = await workspace();
@@ -100,6 +105,21 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     expect((await request('/api/workspace/reset', 'POST', { revision: current.revision, confirmation: 'oops' }, a)).status).toBe(400);
     expect((await request('/api/workspace', 'PUT', { ...current, replace: true }, a)).status).toBe(400);
   });
+  it('rejects malformed JSON and bounds chunked auth bodies before library parsing', async () => {
+    const malformed = await fetch(origin + '/api/workspace', { method: 'PUT', headers: { Origin: origin, Cookie: a, 'Content-Type': 'application/json' }, body: '{broken' });
+    expect(malformed.status).toBe(400);
+    const chunked = await new Promise<number>((resolve, reject) => {
+      const request = nodeRequest(origin + '/api/auth/sign-in/email', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' } }, (response) => {
+        response.resume();
+        response.on('end', () => resolve(response.statusCode || 0));
+      });
+      request.on('error', reject);
+      request.write('{"email":"');
+      request.write('a'.repeat(17000));
+      request.end('","password":"test"}');
+    });
+    expect(chunked).toBe(413);
+  });
   it('keeps forecast IDs immutable across removal, reset and replacement', async () => {
     const sample = seedWorkspace(true);
     const date = getLocalDate(sample.truck.timeZone);
@@ -108,6 +128,14 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     const current = await workspace();
     const saved = await request('/api/workspace', 'PUT', { workspace: sample, revision: current.revision, replace: true, confirmation: 'REPLACE' }, a);
     expect(saved.status, await saved.clone().text()).toBe(200);
+    const stored = await workspace();
+    const withoutPlans = structuredClone(stored);
+    withoutPlans.workspace.plans = [];
+    expect((await request('/api/workspace', 'PUT', withoutPlans, a)).status).toBe(200);
+    const removed = await workspace();
+    const restore = await request('/api/workspace/restore', 'POST', { revision: removed.revision }, a);
+    expect(restore.status).toBe(200);
+    expect((await restore.json()).workspace.plans[0].forecast.id).toBe(forecast.id);
     const now = await workspace();
     now.workspace.plans[0]!.forecast.profitCents += 1;
     const rejected = await request('/api/workspace', 'PUT', now, a);
@@ -133,7 +161,22 @@ describe.skipIf(!connection)('authenticated API against ephemeral PostgreSQL', (
     expect(signedOut.status).toBe(200);
     expect((await request('/api/workspace', 'GET', undefined, a)).status).toBe(401);
   });
+  it('bounds the append-only archive under the owner write lock', async () => {
+    await getPool().query("INSERT INTO curbside_forecast_snapshot(owner_id, forecast_id, document) SELECT $1, 'cap-' || n::text, '{}'::jsonb FROM generate_series(1,2000) AS n", [ownerB]);
+    const current = await workspace(b);
+    const sample = seedWorkspace(true);
+    const date = getLocalDate(sample.truck.timeZone);
+    const forecast = generateForecast(sample, sample.locations[0]!.id, date);
+    sample.plans = [{ id: 'cap-plan', date, locationId: forecast.locationId, forecast, status: 'planned' }];
+    const response = await request('/api/workspace', 'PUT', { workspace: sample, revision: current.revision }, b);
+    expect(response.status).toBe(413);
+    expect((await response.json()).code).toBe('SNAPSHOT_LIMIT');
+    expect((await workspace(b)).revision).toBe(current.revision);
+  });
   it('deletes only the signed-in account with cascades and invalidates sessions', async () => {
+    expect((await request('/api/auth/delete-user', 'POST', {}, b)).status).toBe(404);
+    expect((await request('/api/account', 'DELETE', { confirmation: 'DELETE' }, b)).status).toBe(400);
+    expect((await request('/api/account', 'DELETE', { confirmation: 'DELETE', password: 'Incorrect-delete-password!' }, b)).status).toBe(400);
     const oldCookie = b;
     const state = await workspace(b);
     expect((await request('/api/workspace', 'PUT', state, b)).status).toBe(200);

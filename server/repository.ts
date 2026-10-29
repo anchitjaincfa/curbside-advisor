@@ -14,7 +14,10 @@ export class NoPreviousRevision extends Error {
   constructor() { super('No previous server revision is available.'); }
 }
 export class RequestLimit extends Error {
-  constructor() { super('Too many requests. Please try again shortly.'); }
+  constructor(public retryAfterSeconds: number) { super('Too many requests. Please try again shortly.'); }
+}
+export class SnapshotLimit extends Error {
+  constructor() { super('This account has reached the 2,000 saved forecast archive limit. Export your data before contacting support.'); }
 }
 type Row = { document: Workspace; revision: string | number; previous_document: Workspace | null; previous_revision: string | number | null };
 function response(row: Row): WorkspaceResponse { return { workspace: row.document, revision: Number(row.revision) }; }
@@ -36,14 +39,22 @@ async function registerSnapshots(client: PoolClient, ownerId: string, workspace:
   // The immutable registry survives removal/reset/import of workspace plans. It only vanishes with account deletion.
   const forecasts = new Map<string, Workspace['plans'][number]['forecast']>();
   for (const plan of workspace.plans) {
-    const existing = forecasts.get(plan.forecast.id);
-    if (existing && !isDeepStrictEqual(existing, plan.forecast)) throw new SnapshotConflict();
-    forecasts.set(plan.forecast.id, plan.forecast);
+    // Normalize precisely to the JSON representation PostgreSQL JSONB stores.
+    const forecast = JSON.parse(JSON.stringify(plan.forecast)) as typeof plan.forecast;
+    const existing = forecasts.get(forecast.id);
+    if (existing && !isDeepStrictEqual(existing, forecast)) throw new SnapshotConflict();
+    forecasts.set(forecast.id, forecast);
   }
+  const count = await client.query<{ count: string }>('SELECT count(*) AS count FROM curbside_forecast_snapshot WHERE owner_id = $1', [ownerId]);
+  let archived = Number(count.rows[0]?.count ?? 0);
   for (const [id, forecast] of forecasts) {
     const { rows } = await client.query<{ document: unknown }>('SELECT document FROM curbside_forecast_snapshot WHERE owner_id = $1 AND forecast_id = $2', [ownerId, id]);
     if (rows[0] && !isDeepStrictEqual(rows[0].document, forecast)) throw new SnapshotConflict();
-    if (!rows[0]) await client.query('INSERT INTO curbside_forecast_snapshot(owner_id, forecast_id, document) VALUES ($1, $2, $3::jsonb)', [ownerId, id, JSON.stringify(forecast)]);
+    if (!rows[0]) {
+      if (archived >= 2000) throw new SnapshotLimit();
+      await client.query('INSERT INTO curbside_forecast_snapshot(owner_id, forecast_id, document) VALUES ($1, $2, $3::jsonb)', [ownerId, id, JSON.stringify(forecast)]);
+      archived += 1;
+    }
   }
 }
 
@@ -87,8 +98,8 @@ export async function consumeLimit(ownerId: string, bucket: string, max: number,
   requireOwner(ownerId);
   const windowStart = Math.floor(Date.now() / (windowSeconds * 1000));
   const { rows } = await getPool().query<{ count: number }>(
-    'INSERT INTO curbside_request_limit(owner_id,bucket,window_start,count) VALUES ($1,$2,$3,1) ON CONFLICT(owner_id,bucket) DO UPDATE SET count = CASE WHEN curbside_request_limit.window_start = EXCLUDED.window_start THEN curbside_request_limit.count + 1 ELSE 1 END, window_start = EXCLUDED.window_start RETURNING count',
-    [ownerId, bucket, windowStart],
+    'INSERT INTO curbside_request_limit(owner_id,bucket,window_start,count) VALUES ($1,$2,$3,1) ON CONFLICT(owner_id,bucket) DO UPDATE SET count = CASE WHEN curbside_request_limit.window_start = EXCLUDED.window_start THEN LEAST(curbside_request_limit.count + 1, $4) ELSE 1 END, window_start = EXCLUDED.window_start RETURNING count',
+    [ownerId, bucket, windowStart, max + 1],
   );
-  if ((rows[0]?.count ?? max + 1) > max) throw new RequestLimit();
+  if ((rows[0]?.count ?? max + 1) > max) throw new RequestLimit(Math.max(1, Math.ceil((windowStart + 1) * windowSeconds - Date.now() / 1000)));
 }
