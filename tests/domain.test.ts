@@ -149,6 +149,11 @@ describe('service-window weather', () => {
     const rainy = weather(); rainy.periods.forEach(p => { p.rainPercent = 100; });
     expect(generateForecast(s, 'lakeside', date, rainy).weatherFactor).toBeLessThan(1);
   });
+  it('rejects weather for another location without preserving a mismatched snapshot', () => {
+    const s = base(), wrong = weather(); wrong.locationId = 'spark';
+    const f = generateForecast(s, 'lakeside', date, wrong);
+    expect(f.weatherSource).toBe('unavailable'); expect(f.inputSnapshot.weather).toBeUndefined();
+  });
   it('keeps missing and incomplete weather unknown instead of inventing sun', () => {
     const s = base(), missing = generateForecast(s, 'lakeside', date);
     expect(missing.weatherSource).toBe('unavailable'); expect(missing.factors.find(f => f.label === 'Weather')!.value).toBe('Unknown');

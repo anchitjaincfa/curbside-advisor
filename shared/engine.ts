@@ -90,11 +90,10 @@ function serviceWeather(state: Workspace, location: Location, date: string, weat
   const rainFactor = 1 - rain / 100 * (location.covered ? 0.18 : 0.5);
   const tempFactor = temp < 45 ? 0.8 : temp > 95 ? 0.82 : temp < 55 || temp > 85 ? 0.92 : 1;
   const windFactor = wind > 30 ? 0.7 : wind > 20 ? 0.88 : 1;
-  const referenceTime = date === getLocalDate(state.truck.timeZone) ? Date.now() : Date.parse(date + 'T12:00:00Z');
-  if (!Number.isFinite(Date.parse(weather.fetchedAt)) || referenceTime - Date.parse(weather.fetchedAt) > 6 * 3600_000) warnings.push('Weather snapshot is over 6 hours old; refresh it before operating.');
+  if (weather.source !== 'sample' && (!Number.isFinite(Date.parse(weather.fetchedAt)) || Date.now() - Date.parse(weather.fetchedAt) > 6 * 3600_000)) warnings.push('Weather snapshot is over 6 hours old; refresh it before operating.');
   if (weather.source === 'sample') warnings.push('Illustrative sample weather; not a live forecast.');
   if (weather.source === 'manual') warnings.push('Manual weather assumption; not a live forecast.');
-  return { factor: rainFactor * tempFactor * windFactor, rain, known: true, warnings, detail: Math.round(rain) + '% service-window rain probability; ' + Math.round(temp) + '°F; gust/wind input ' + Math.round(wind) + ' mph.' };
+  return { factor: rainFactor * tempFactor * windFactor, rain, known: true, warnings, detail: Math.round(rain) + '% service-window rain probability; ' + Math.round(temp) + '°F; wind input ' + Math.round(wind) + ' mph.' };
 }
 
 function fingerprint(value: unknown): string {
@@ -119,7 +118,8 @@ export function generateForecast(state: Workspace, locationId: string, date: str
   const confidence = historyCount >= 8 ? 'history' as const : 'prior' as const;
   const prior = location.baseDemand || state.truck.baselineDemand;
   const baselineDemand = Math.max(0, Math.round(confidence === 'history' ? mean(comparable.map(l => l.sold)) * 0.75 + prior * 0.25 : prior));
-  const w = serviceWeather(state, location, date, weather, scenario);
+  const matchingWeather = weather?.locationId === locationId ? weather : undefined;
+  const w = serviceWeather(state, location, date, matchingWeather, scenario);
   const matchingEvents = state.events.filter(e => e.confirmed && e.locationId === locationId && e.date === date && minutes(e.startTime) < minutes(state.truck.serviceEnd) && minutes(e.endTime) > minutes(state.truck.serviceStart));
   const eventFactor = 1 + Math.min(100, matchingEvents.reduce((sum, e) => sum + Math.max(0, e.upliftPercent), 0)) / 100;
   const demand = Math.round(Math.max(0, baselineDemand * w.factor * eventFactor * clamp(scenario.demandMultiplier ?? 1, 0.25, 2)));
@@ -158,7 +158,7 @@ export function generateForecast(state: Workspace, locationId: string, date: str
   if (!active.length) warnings.push('Add an active menu item with a positive mix weight before planning prep.');
   if (location.confirmedOn && dateNumber(date) - dateNumber(location.confirmedOn) > 90) warnings.push('Operator site verification is over 90 days old. Confirm access again.');
   if (eligible && profitCents <= 0) warnings.push('This service is projected to make a loss after the costs entered.');
-  const inputSnapshot = clone({ truck: state.truck, location, menu: state.menu, events: matchingEvents, history, ...(weather ? { weather } : {}), scenario });
+  const inputSnapshot = clone({ truck: state.truck, location, menu: state.menu, events: matchingEvents, history, ...(matchingWeather ? { weather: matchingWeather } : {}), scenario });
   const inputHash = fingerprint({ date, inputSnapshot, modelVersion: MODEL_VERSION });
   const generatedAt = new Date().toISOString();
   const factors = [
@@ -168,7 +168,7 @@ export function generateForecast(state: Workspace, locationId: string, date: str
     { label: 'Prep policy', value: (policyBuffer * 100 + buffer).toFixed(0) + '% buffer', detail: 'Illustrative underage/overage tradeoff (lost contribution versus food cost), plus your ' + buffer + '% scenario adjustment. Not a calibrated demand quantile. Portion-stock and capacity caps apply.' },
     { label: 'Accounting', value: 'Service contribution', detail: 'All prepped food is costed once, including waste/comps. One transaction per sold portion assumed. Includes entered labor, venue, fuel/travel and commissary; excludes tax, depreciation and unentered owner salary.' }
   ];
-  return { id: 'fc-' + inputHash + '-' + globalThis.crypto.randomUUID(), modelVersion: MODEL_VERSION, date, locationId, locationName: location.name, generatedAt, inputHash, eligible, reasons, warnings, baselineDemand, weatherFactor: w.factor, eventFactor, demand, low, high, prep, stockShortfall: eligible ? Math.max(0, desiredPrep - prep) : 0, revenueCents, foodCostCents, processingCents, laborCents, travelCents, venueFeeCents, fixedCents, profitCents, breakEven, confidence, historyCount, allocations, weatherSource: weather?.source ?? 'unavailable', weatherFetchedAt: weather?.fetchedAt ?? '', factors, inputSnapshot };
+  return { id: 'fc-' + inputHash + '-' + globalThis.crypto.randomUUID(), modelVersion: MODEL_VERSION, date, locationId, locationName: location.name, generatedAt, inputHash, eligible, reasons, warnings, baselineDemand, weatherFactor: w.factor, eventFactor, demand, low, high, prep, stockShortfall: eligible ? Math.max(0, desiredPrep - prep) : 0, revenueCents, foodCostCents, processingCents, laborCents, travelCents, venueFeeCents, fixedCents, profitCents, breakEven, confidence, historyCount, allocations, weatherSource: matchingWeather?.source ?? 'unavailable', weatherFetchedAt: matchingWeather?.fetchedAt ?? '', factors, inputSnapshot };
 }
 
 export function rankLocations(state: Workspace, date: string, weatherByLocation: Record<string, WeatherSnapshot> = {}, scenario: Scenario = {}): Forecast[] {
