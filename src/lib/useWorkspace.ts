@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { Workspace } from '../../shared/types';
 import { seedWorkspace } from '../../shared/seed';
 import { validateWorkspace } from '../../shared/schema';
-import { ApiError, getWorkspace, putWorkspace, resetCloud, restorePrevious } from './api';
+import { ApiError, getWorkspace, putWorkspace, resetCloud, restorePrevious, downloadFile } from './api';
 
 const DEMO_KEY = 'curbside:demo:v1';
 type Mode = 'demo' | 'cloud';
@@ -27,6 +27,7 @@ export default function useWorkspace(mode: Mode, userId?: string) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inFlight = useRef<Promise<void> | null>(null);
   const saveRef = useRef<() => Promise<void>>(async () => {});
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
   const modeRef = useRef(mode); modeRef.current = mode;
   const publish = (next: Workspace) => { stateRef.current = next; setInternal(next); };
   const schedule = useCallback((delay = 450) => { clearTimeout(timer.current); timer.current = setTimeout(() => void saveRef.current(), delay); }, []);
@@ -80,6 +81,7 @@ export default function useWorkspace(mode: Mode, userId?: string) {
     clearTimeout(timer.current);
     // Wait for an already submitted save before reading its new revision.
     await inFlight.current; clearTimeout(timer.current);
+    if (mode === 'cloud' && dirty.current && loadedIdentity.current === identity) downloadFile('curbside-pending-before-reload.json', JSON.stringify(stateRef.current, null, 2));
     const epoch = ++generation.current, changingIdentity = loadedIdentity.current !== identity;
     loaded.current = false; setLoadFailed(false); setLoading(mode === 'cloud');
     if (mode === 'demo') {
@@ -99,6 +101,7 @@ export default function useWorkspace(mode: Mode, userId?: string) {
       if (generation.current === epoch) { setLoadFailed(true); setError(problem instanceof Error ? problem.message : 'Could not open your workspace.'); }
     } finally { if (generation.current === epoch) setLoading(false); }
   }, [identity, mode]);
+  reloadRef.current = reload;
 
   useLayoutEffect(() => {
     currentIdentity.current = identity; loaded.current = false; generation.current++; clearTimeout(timer.current);
@@ -129,12 +132,22 @@ export default function useWorkspace(mode: Mode, userId?: string) {
   const replaceState = useCallback((next: Workspace) => update(next, true), [update]);
   const retrySave = useCallback(async () => { retries.current = 0; await saveRef.current(); }, []);
   const exclusive = useCallback(async (operation: (revision: number) => Promise<void>) => {
+    const operationIdentity = currentIdentity.current, initialEpoch = generation.current;
     clearTimeout(timer.current); await saveRef.current(); await inFlight.current; clearTimeout(timer.current);
+    if (initialEpoch !== generation.current || operationIdentity !== currentIdentity.current) return;
     if (dirty.current || blocked.current || !loaded.current) { setError('Resolve pending saves before resetting or restoring. Download a backup first.'); return; }
+    const operationEpoch = generation.current;
     loaded.current = false; setLoading(true);
-    try { await operation(revisionRef.current); await reload(); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'The operation failed. Your workspace was kept.'); loaded.current = true; setLoading(false); }
-  }, [reload]);
+    try {
+      await operation(revisionRef.current);
+      if (operationEpoch !== generation.current || operationIdentity !== currentIdentity.current) return;
+      await reloadRef.current();
+    } catch (problem) {
+      if (operationEpoch !== generation.current || operationIdentity !== currentIdentity.current) return;
+      setError(problem instanceof Error ? problem.message : 'The operation could not be confirmed. Reload to check the cloud version.');
+      loaded.current = true; setLoading(false);
+    }
+  }, []);
   const resetWorkspace = useCallback(() => exclusive(resetCloud), [exclusive]);
   const restoreWorkspace = useCallback(() => exclusive(restorePrevious), [exclusive]);
   const resetDemo = useCallback(() => {
