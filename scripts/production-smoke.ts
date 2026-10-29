@@ -17,7 +17,7 @@ async function call(path: string, method='GET', body?: unknown) {
   return {status:response.status,data};
 }
 let created=false;
-const evidence:Record<string,unknown>={};
+const evidence:Record<string,unknown>={fixtureEmail:email};
 try {
   const health=await call('/api/health');
   evidence.health=health.status;
@@ -43,27 +43,37 @@ try {
   const saved=await call('/api/workspace','PUT',{workspace:validateWorkspace(workspace),revision});
   if(saved.status!==200) throw new Error('Production forecast snapshot save failed ('+saved.status+')');
   evidence.persist=saved.status;
-  const before=JSON.stringify((await call('/api/workspace')).data.workspace);
+  const beforeResponse=await call('/api/workspace');
+  if(beforeResponse.status!==200||!beforeResponse.data.workspace) throw new Error('Could not read workspace before drafting');
+  const before=JSON.stringify(beforeResponse.data.workspace);
   const ai=await call('/api/advisor','POST',{forecastId:forecast.id,requestId:randomUUID()});
   evidence.ai={status:ai.status,source:ai.data.source,result:ai.data.status,model:ai.data.model||null,message:ai.data.message||null};
-  const after=JSON.stringify((await call('/api/workspace')).data.workspace);
+  const afterResponse=await call('/api/workspace');
+  if(afterResponse.status!==200||!afterResponse.data.workspace) throw new Error('Could not read workspace after drafting');
+  const after=JSON.stringify(afterResponse.data.workspace);
   if(before!==after) throw new Error('Advisor changed workspace');
   evidence.advisorKeptForecastImmutable=true;
   const archive=await call('/api/account/export?full=true');
   evidence.archive={status:archive.status,forecastCount:archive.data.forecastArchive?.length??0,draftCount:archive.data.advisorDrafts?.length??0};
-  if(archive.status!==200) throw new Error('Full account archive failed');
+  if(archive.status!==200||!(archive.data.forecastArchive?.length>=1)) throw new Error('Full account archive did not contain the saved forecast');
   const status=await call('/api/health');
   evidence.aiLastSuccess=!!status.data.aiDraft?.lastSuccessAt;
   if(ai.status!==200||ai.data.source!=='ai'||ai.data.status!=='success') throw new Error('Live AI drafting was not verified');
 } finally {
   if(created) {
-    let removed=await call('/api/account','DELETE',{confirmation:'DELETE',password});
-    if(removed.status!==200) {
-      await call('/api/auth/sign-in/email','POST',{email,password});
-      removed=await call('/api/account','DELETE',{confirmation:'DELETE',password});
+    try {
+      let removed=await call('/api/account','DELETE',{confirmation:'DELETE',password});
+      if(removed.status!==200) {
+        await call('/api/auth/sign-in/email','POST',{email,password});
+        removed=await call('/api/account','DELETE',{confirmation:'DELETE',password});
+      }
+      evidence.cleanup=removed.status;
+      if(removed.status!==200) evidence.cleanupRequired=true;
+    } catch (problem) {
+      evidence.cleanupError=problem instanceof Error ? problem.message : 'Cleanup could not be confirmed';
+      evidence.cleanupRequired=true;
     }
-    evidence.cleanup=removed.status;
-    if(removed.status!==200) evidence.cleanupRequired=true;
+    if(evidence.cleanupRequired) process.exitCode=1;
   }
   console.log(JSON.stringify(evidence));
 }
