@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": false
+  },
+  "include": [
+    "api",
+    "server",
+    "shared",
+    "scripts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "tests",
+    "e2e"
+  ]
+}
